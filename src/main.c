@@ -9,6 +9,7 @@
 #include "buttons.h"
 #include "realtime.h"
 #include "ui.h"
+#include "protect.h"
 
 INTERRUPT(timer0, EXTI_VectTimer0) {
     realtime_tick();
@@ -17,12 +18,18 @@ INTERRUPT(timer0, EXTI_VectTimer0) {
 
 static void update_controller(uint8_t events) {
     int16_t error;
+    uint16_t duty;
     if (realtime_enabled() && ((events & REALTIME_PID) || realtime_needs_reset())) {
-        if (realtime_needs_reset())
+        if (realtime_needs_reset()) {
             pid_reset();
+            protect_reset();
+        }
         error = (int16_t)settings_get(SET_TARGET) - (int16_t)measurements_temperature();
-        realtime_publish(
-            pid_step(error, settings_get(SET_KP), settings_get(SET_KI), settings_get(SET_KD)));
+        duty = pid_step(error, settings_get(SET_KP), settings_get(SET_KI), settings_get(SET_KD));
+        realtime_publish(duty);
+        if ((events & REALTIME_PID) &&
+            protect_step(duty, measurements_voltage_centivolts(), measurements_temperature()))
+            realtime_fault_heating();
     }
 }
 
@@ -38,22 +45,29 @@ static uint8_t run_home(void) {
     return keys;
 }
 
+/* Menus keep measuring and controlling: heating continues while editing. */
 static uint8_t run_settings(void) {
-    uint8_t events = realtime_take(), keys = buttons_take();
+    uint8_t events, keys;
+    if (!measurements_sample())
+        return 0;
+    events = realtime_take();
+    update_controller(events);
+    keys = buttons_take();
     ui_input(keys);
     ui_render(events & REALTIME_GRAPH);
     return keys;
 }
 
 static void run_fault(void) {
-    ui_fault();
+    ui_fault(realtime_fault_reason());
     while (1) {
     } // Faults require a power cycle, not another button gesture.
 }
 
 static void run_persistence(uint8_t keys) {
     /* Input must create dirty state before this one-shot release is handled. */
-    if ((keys & BUTTON_EVENT_ALL_RELEASED) && settings_dirty()) {
+    /* An open edit is committed only after it is confirmed. */
+    if ((keys & BUTTON_EVENT_ALL_RELEASED) && settings_dirty() && !ui_editing()) {
         realtime_pause();
         settings_commit();
         pid_reset();

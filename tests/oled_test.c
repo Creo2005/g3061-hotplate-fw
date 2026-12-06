@@ -137,11 +137,19 @@ int main(void) {
         check_bitmap(9, n, 20, 15, bytes); // Unaligned y and partial final page.
     check_bitmap(127, 31, 4, 4, bytes);    // Single surviving pixel.
     check_bitmap(128, 0, 4, 4, bytes);     // Fully off screen.
-    for (n = 0; n < sizeof ui_glyphs / sizeof ui_glyphs[0]; ++n) {
-        check_bitmap(0, 0, UI_FONT_W, UI_FONT_H, ui_glyphs[n]);
-        check_bitmap(122, 22, UI_FONT_W, UI_FONT_H, ui_glyphs[n]); // Bottom-right row.
-        check_bitmap(7, 11, UI_FONT_W, UI_FONT_H, ui_glyphs[n]);   // Unaligned middle row.
+    for (n = 0; n < sizeof ui_text_font / sizeof ui_text_font[0]; ++n) {
+        check_bitmap(0, 0, UI_TEXT_W, UI_TEXT_H, ui_text_font[n]);
+        check_bitmap(122, 22, UI_TEXT_W, UI_TEXT_H, ui_text_font[n]); // Bottom-right row.
+        check_bitmap(7, 11, UI_TEXT_W, UI_TEXT_H, ui_text_font[n]);   // Unaligned middle row.
     }
+    for (n = 0; n < sizeof ui_small_font / sizeof ui_small_font[0]; ++n) {
+        check_bitmap(0, 24, UI_SMALL_W, UI_SMALL_H, ui_small_font[n]);
+        check_bitmap(125, 3, UI_SMALL_W, UI_SMALL_H, ui_small_font[n]); // Clipped at right.
+    }
+    check_bitmap(0, 2, UI_ICON_THERMO_W, UI_ICON_THERMO_H, ui_icon_thermo);
+    check_bitmap(2, 14, UI_ICON_PROBE_W, UI_ICON_PROBE_H, ui_icon_probe);
+    check_bitmap(3, 1, UI_ICON_WARNING_W, UI_ICON_WARNING_H, ui_icon_warning);
+    check_bitmap(64, 11, UI_ICON_FLAME_W, UI_ICON_FLAME_H, ui_icon_flame);
     for (n = 0; n < 10; ++n) {
         check_bitmap(30, 0, UI_BIG_W, UI_BIG_H, ui_big_digits[n]);
         check_bitmap(120, 20, UI_BIG_W, UI_BIG_H, ui_big_digits[n]); // Clipped both ways.

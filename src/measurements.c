@@ -6,10 +6,10 @@
 #include "settings.h"
 #include "realtime.h"
 
-#if MEASUREMENT_SAMPLE_COUNT != 30 || SUPPLY_VOLTAGE_SCALE != 20 || \
-    ADC_REFERENCE_MIN_MILLIVOLTS < 1000 || ADC_REFERENCE_MAX_MILLIVOLTS > 1400 || \
-    ADC_REFERENCE_MIN_MILLIVOLTS > ADC_REFERENCE_MAX_MILLIVOLTS || \
-    ADC_REFERENCE_FALLBACK_MILLIVOLTS < ADC_REFERENCE_MIN_MILLIVOLTS || \
+#if MEASUREMENT_SAMPLE_COUNT != 30 || SUPPLY_VOLTAGE_SCALE != 20 ||                                \
+    ADC_REFERENCE_MIN_MILLIVOLTS < 1000 || ADC_REFERENCE_MAX_MILLIVOLTS > 1400 ||                  \
+    ADC_REFERENCE_MIN_MILLIVOLTS > ADC_REFERENCE_MAX_MILLIVOLTS ||                                 \
+    ADC_REFERENCE_FALLBACK_MILLIVOLTS < ADC_REFERENCE_MIN_MILLIVOLTS ||                            \
     ADC_REFERENCE_FALLBACK_MILLIVOLTS > ADC_REFERENCE_MAX_MILLIVOLTS
 #error Recalculate fixed-point voltage bounds before changing measurement constants
 #endif
@@ -49,6 +49,8 @@ static uint16_t calibrated(uint16_t raw) {
     int32_t scaled = ((int32_t)raw - CALIBRATION_PIVOT) * (int32_t)settings_get(SET_CAL);
     int32_t result = scaled >= 0 ? (scaled + 500) / 1000 : -((500 - scaled) / 1000);
     result += CALIBRATION_PIVOT;
+    /* Then the user offset, stored biased by SETTING_OFFSET_ZERO. */
+    result += (int32_t)settings_get(SET_OFFSET) - SETTING_OFFSET_ZERO;
     return result < 0 ? 0 : (uint16_t)result;
 }
 

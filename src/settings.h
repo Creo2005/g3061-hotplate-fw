@@ -11,11 +11,18 @@ typedef enum {
     SET_MIN,
     SET_MODE,
     SET_CAL,
+    SET_OFFSET,
     SET_COUNT
 } Setting;
 void settings_load(void);
 uint16_t settings_get(Setting field);
 void settings_edit(Setting field, int8_t direction);
+/* Current editable range of a setting, including cross-setting limits. */
+void settings_limits(Setting field, uint16_t *low, uint16_t *high);
+/* Set a value directly (for cancelling an edit); clamped to its limits. */
+void settings_set(Setting field, uint16_t value);
+/* Temperature offset is stored biased: value - SETTING_OFFSET_ZERO degrees. */
+#define SETTING_OFFSET_ZERO 30
 /* Caller must pause realtime before committing and resume afterward. */
 uint8_t settings_dirty(void);
 void settings_commit(void);

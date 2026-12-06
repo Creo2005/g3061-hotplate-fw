@@ -25,6 +25,7 @@ static volatile uint8_t EA = 1, heat;
 #include "../src/pid.c"
 #include "../src/buttons.c"
 #include "../src/realtime.c"
+#include "../src/protect.c"
 #include "../src/temperature.c"
 #include "../src/measurements.c"
 #include "../src/ui.c"
@@ -113,7 +114,8 @@ static void reset_realtime(void) {
 }
 
 /* EEPROM layout, in Setting order; test_settings checks it against settings.c. */
-static const uint16_t addresses[SET_COUNT] = {0, 0x200, 0x204, 0x208, 0x400, 0x404, 0x600, 0x408};
+static const uint16_t addresses[SET_COUNT] = {0,     0x200, 0x204, 0x208, 0x400,
+                                              0x404, 0x600, 0x408, 0x40A};
 
 static unsigned address_index(uint16_t address) {
     unsigned n;
@@ -242,7 +244,7 @@ void OLED_DrawBitmap(uint8_t x, uint8_t y, uint8_t width, uint8_t height, const 
 }
 
 static void seed(uint16_t target, uint16_t maximum, uint16_t minimum) {
-    const uint16_t defaults[SET_COUNT] = {target, 10, 20, 30, maximum, minimum, 0, 1000};
+    const uint16_t defaults[SET_COUNT] = {target, 10, 20, 30, maximum, minimum, 0, 1000, 30};
     unsigned n;
     memset(eeprom, 0xff, sizeof eeprom);
     for (n = 0; n < SET_COUNT; ++n) {
@@ -295,7 +297,7 @@ static void test_settings(void) {
     assert(eeprom[0] == 45 && eeprom[1] == 1);
     assert(eeprom[0x200] == 11 && eeprom[0x204] == 19 && eeprom[0x208] == 31);
     assert(eeprom[0x400] == 93 && eeprom[0x401] == 1 && eeprom[0x404] == 2 && eeprom[0x600] == 1);
-    assert(eeprom[0x408] == 0xe8 && eeprom[0x409] == 3);
+    assert(eeprom[0x408] == 0xe8 && eeprom[0x409] == 3 && eeprom[0x40A] == 30);
     assert(eeprom[0x202] == 255 && eeprom[0x403] == 255 && eeprom[0x602] == 255);
     settings_load();
     assert(settings_get(SET_TARGET) == 301 && !settings_dirty());
@@ -340,6 +342,42 @@ static void test_settings(void) {
     eeprom[0x409] = 5;
     settings_load();
     assert(settings_get(SET_CAL) == 1000 && settings_dirty() == 4);
+    /* Offset: biased 0..60, out-of-range EEPROM falls back to zero. */
+    seed(100, 350, 0);
+    assert(settings_get(SET_OFFSET) == SETTING_OFFSET_ZERO);
+    for (n = 0; n < 100; ++n)
+        settings_edit(SET_OFFSET, 1);
+    assert(settings_get(SET_OFFSET) == 60 && settings_dirty() == 4);
+    eeprom[0x40A] = 61;
+    eeprom[0x40B] = 0;
+    settings_load();
+    assert(settings_get(SET_OFFSET) == SETTING_OFFSET_ZERO && settings_dirty() == 4);
+    /* Limits include the cross-setting ones; settings_set clamps to them. */
+    seed(250, 300, 50);
+    {
+        uint16_t low, high;
+        settings_limits(SET_TARGET, &low, &high);
+        assert(low == 50 && high == 300);
+        settings_limits(SET_MAX, &low, &high);
+        assert(low == 200 && high == 350);
+        settings_limits(SET_MIN, &low, &high);
+        assert(low == 0 && high == 200);
+        values[SET_MIN] = 220;
+        settings_limits(SET_MAX, &low, &high);
+        assert(low == 221);
+        values[SET_MIN] = 50;
+        settings_limits(SET_KP, &low, &high);
+        assert(low == 0 && high == 1000);
+    }
+    settings_set(SET_KP, 77);
+    assert(settings_get(SET_KP) == 77 && settings_dirty() == 2);
+    settings_set(SET_CAL, 5000);
+    assert(settings_get(SET_CAL) == 1300);
+    settings_set(SET_MAX, 240);
+    assert(settings_get(SET_MAX) == 240 && settings_get(SET_TARGET) == 240);
+    seed(250, 300, 50);
+    settings_set(SET_KP, 10);
+    assert(!settings_dirty());
 }
 
 static void test_pid(void) {
@@ -416,37 +454,69 @@ static void test_pid(void) {
 }
 
 static void test_buttons(void) {
-    unsigned n;
+    unsigned n, repeats = 0, fast = 0, last = 0, gap_ok = 1;
+    uint8_t e;
     assert(buttons_take() == BUTTON_EVENT_ALL_RELEASED);
     assert(!buttons_take() && EA == 1);
-    for (n = 0; n < 600; ++n)
+    /* A gesture held across startup produces nothing but its release. */
+    for (n = 0; n < 1200; ++n)
         buttons_tick(3);
     assert(!buttons_take());
     buttons_tick(0);
     assert(buttons_take() == BUTTON_EVENT_ALL_RELEASED);
     buttons_tick(0);
     assert(!buttons_take());
+
+    /* Short press: one release step. */
     buttons_tick(1);
     buttons_tick(0);
     assert(buttons_take() == (BUTTON_EVENT_LEFT_RELEASE | BUTTON_EVENT_ALL_RELEASED));
     assert(!buttons_take());
-    for (n = 0; n < 499; ++n)
+
+    /* Hold: first repeat at 0.5 s, then every 0.2 s, fast from 2.5 s, and no
+     * release step when it ends. */
+    for (n = 1; n < 500; ++n)
         buttons_tick(2);
-    assert(buttons_take() == 0);
+    assert(!buttons_take());
     buttons_tick(2);
-    assert(buttons_take() == BUTTON_STATE_RIGHT_HELD);
-    assert(buttons_take() == BUTTON_STATE_RIGHT_HELD);
-    for (n = 0; n < 70000; ++n)
+    assert(buttons_take() == BUTTON_EVENT_RIGHT_REPEAT);
+    for (n = 1; n < 200; ++n)
         buttons_tick(2);
-    assert(buttons_take() == BUTTON_STATE_RIGHT_HELD);
+    assert(!buttons_take());
+    buttons_tick(2);
+    assert(buttons_take() == BUTTON_EVENT_RIGHT_REPEAT);
+    for (n = 701; n <= 5000; ++n) {
+        buttons_tick(2);
+        e = buttons_take();
+        if (e) {
+            assert((e & ~BUTTON_EVENT_FAST) == BUTTON_EVENT_RIGHT_REPEAT);
+            assert(!!(e & BUTTON_EVENT_FAST) == (n >= 2500));
+            ++repeats;
+            fast += !!(e & BUTTON_EVENT_FAST);
+        }
+    }
+    assert(repeats == 21 && fast == 13);
+    /* The rate survives the hold counter wrap during a very long hold. */
+    last = 4900;
+    for (n = 5001; n <= 130000; ++n) {
+        buttons_tick(2);
+        e = buttons_take();
+        if (e) {
+            gap_ok &= e == (BUTTON_EVENT_RIGHT_REPEAT | BUTTON_EVENT_FAST) && n - last == 200;
+            last = n;
+        }
+    }
+    assert(gap_ok && 130000 - last < 200);
     buttons_tick(0);
-    assert(buttons_take() == (BUTTON_EVENT_RIGHT_RELEASE | BUTTON_EVENT_ALL_RELEASED));
+    assert(buttons_take() == BUTTON_EVENT_ALL_RELEASED);
+
+    /* Both pressed: a tap on release, a hold after one second. */
     buttons_tick(1);
     buttons_tick(3);
     buttons_tick(2);
     buttons_tick(0);
     assert(buttons_take() == (BUTTON_EVENT_BOTH_TAP | BUTTON_EVENT_ALL_RELEASED));
-    for (n = 0; n < 499; ++n)
+    for (n = 0; n < 999; ++n)
         buttons_tick(3);
     assert(!buttons_take());
     buttons_tick(3);
@@ -459,30 +529,65 @@ static void test_buttons(void) {
     assert(buttons_take() == BUTTON_EVENT_ALL_RELEASED);
     assert(!buttons_take());
 
-    /* A single release can coexist with the other button's held state. */
+    /* A short press of one button while the other is held still steps. */
     for (n = 0; n < 500; ++n)
         buttons_tick(1);
+    assert(buttons_take() == BUTTON_EVENT_LEFT_REPEAT);
     buttons_tick(3);
     buttons_tick(1);
-    assert(buttons_take() == (BUTTON_EVENT_RIGHT_RELEASE | BUTTON_STATE_LEFT_HELD));
-    assert(buttons_take() == BUTTON_STATE_LEFT_HELD);
+    assert(buttons_take() == BUTTON_EVENT_RIGHT_RELEASE);
     buttons_tick(0);
-    assert(buttons_take() == (BUTTON_EVENT_LEFT_RELEASE | BUTTON_EVENT_ALL_RELEASED));
+    assert(buttons_take() == BUTTON_EVENT_ALL_RELEASED);
 
     /* A release followed by a new press before take is not an idle snapshot. */
     buttons_tick(1);
     buttons_tick(0);
     buttons_tick(2);
     assert(buttons_take() == BUTTON_EVENT_LEFT_RELEASE);
-    for (n = 1; n < 500; ++n)
+    for (n = 1; n < 499; ++n)
         buttons_tick(2);
-    assert(buttons_take() == BUTTON_STATE_RIGHT_HELD);
+    assert(!buttons_take());
+    buttons_tick(2);
+    assert(buttons_take() == BUTTON_EVENT_RIGHT_REPEAT);
     buttons_tick(0);
-    assert(buttons_take() == (BUTTON_EVENT_RIGHT_RELEASE | BUTTON_EVENT_ALL_RELEASED));
+    assert(buttons_take() == BUTTON_EVENT_ALL_RELEASED);
     EA = 0;
     buttons_take();
     assert(EA == 0);
     EA = 1;
+}
+
+static void test_protect(void) {
+    unsigned n;
+    /* Full power from a healthy supply with no rise: fault after 60 periods. */
+    protect_reset();
+    for (n = 0; n < 60; ++n)
+        assert(!protect_step(1000, 2000, 40));
+    assert(protect_step(1000, 2000, 40));
+    /* A rise of 5 C restarts the window. */
+    protect_reset();
+    for (n = 0; n < 200; ++n)
+        assert(!protect_step(1000, 2000, 40 + n / 50 * 5));
+    /* A slow rise below 5 C per window still faults. */
+    protect_reset();
+    for (n = 0; n < 60; ++n)
+        assert(!protect_step(1000, 2000, 40 + n / 15));
+    assert(protect_step(1000, 2000, 44));
+    /* Not applied: partial power, weak supply, or at or above 120 C. */
+    protect_reset();
+    for (n = 0; n < 500; ++n) {
+        assert(!protect_step(949, 2000, 40));
+        assert(!protect_step(1000, 1499, 40));
+        assert(!protect_step(1000, 2000, 120));
+    }
+    /* Each excluded period also restarts the window. */
+    protect_reset();
+    for (n = 0; n < 500; ++n) {
+        assert(!protect_step(1000, 2000, 40));
+        if (n % 50 == 49)
+            assert(!protect_step(0, 2000, 40));
+    }
+    protect_reset();
 }
 
 static void test_realtime(void) {
@@ -682,6 +787,16 @@ static void test_measurements(void) {
     primed = 0;
     adc_temperature = adc_for_temperature(25);
     assert(measurements_sample() && measurements_temperature() == 25);
+    primed = 0;
+    values[SET_CAL] = 1000;
+    values[SET_OFFSET] = SETTING_OFFSET_ZERO - 7;
+    adc_temperature = adc_for_temperature(150);
+    assert(measurements_sample() && measurements_temperature() == 143);
+    primed = 0;
+    values[SET_OFFSET] = SETTING_OFFSET_ZERO - 30;
+    adc_temperature = adc_for_temperature(20);
+    assert(measurements_sample() && measurements_temperature() == 0); /* clamped */
+    values[SET_OFFSET] = SETTING_OFFSET_ZERO;
     values[SET_CAL] = 700;
     adc_temperature = cutoff;
     assert(!measurements_sample() && fault);
@@ -700,9 +815,9 @@ static void expect_draw(unsigned n, uint8_t x, uint8_t y, uint8_t width, uint8_t
            draw_log[n].inverted == inverted);
 }
 
-/* Rendering of the Ukrainian list UI: layout anchors, inversion and bounds.
- * The mocks assert every bitmap, rectangle, line and pixel stays on the
- * 128x32 panel; the OLED suite verifies the pixels these calls produce. */
+/* Rendering: layout anchors, inversion and bounds. The mocks assert every
+ * bitmap, rectangle, line and pixel stays on the 128x32 panel; the OLED
+ * suite verifies the pixels these calls produce. */
 static void test_rendering(void) {
     unsigned mode, on, n, len;
     static const uint16_t temps[] = {0, 7, 24, 99, 187, 249, 250, 260, 359, 479};
@@ -714,49 +829,51 @@ static void test_rendering(void) {
                 values[SET_MODE] = mode;
                 realtime_enable(on);
                 set_temperature(temps[n]);
-                voltage_centivolts = n * 1111u;
+                voltage_centivolts = n * 1111u; /* includes the low-supply notice */
                 ui_render(n & 1);
             }
     realtime_enable(0);
+    voltage_centivolts = 2000;
 
-    /* Graph history uses the 30-pixel plot height. */
+    /* Graph history uses the 29-pixel plot height. */
     values[SET_MODE] = 1;
     set_temperature(300);
     ui_render(1);
-    assert(history[100] == 24); /* (300 - 100) * 30 / (350 - 100) */
+    assert(history[100] == 23); /* (300 - 100) * 29 / (350 - 100) */
     set_temperature(100);
     ui_render(0);
-    assert(history[100] == 24);
+    assert(history[100] == 23);
     ui_render(1);
     assert(history[100] == 0);
     set_temperature(359);
     ui_render(1);
-    assert(history[100] == 30);
+    assert(history[100] == 29);
     values[SET_MAX] = values[SET_MIN];
     ui_render(1);
     assert(history[100] == 0);
     seed(250, 350, 100);
 
-    /* Home: large digits right-aligned in the left panel, no leading zeros. */
+    /* Home: thermometer, then large digits right-aligned at x 48. */
     values[SET_MODE] = 0;
     set_temperature(187);
     draw_count = 0;
     record_draws = 1;
     ui_render(0);
     record_draws = 0;
-    expect_draw(0, 30, 0, UI_BIG_W, UI_BIG_H, ui_big_digits[7], 0);
-    expect_draw(1, 15, 0, UI_BIG_W, UI_BIG_H, ui_big_digits[8], 0);
-    expect_draw(2, 0, 0, UI_BIG_W, UI_BIG_H, ui_big_digits[1], 0);
+    expect_draw(0, 0, 2, UI_ICON_THERMO_W, UI_ICON_THERMO_H, ui_icon_thermo, 0);
+    expect_draw(1, 35, 0, UI_BIG_W, UI_BIG_H, ui_big_digits[7], 0);
+    expect_draw(2, 22, 0, UI_BIG_W, UI_BIG_H, ui_big_digits[8], 0);
+    expect_draw(3, 9, 0, UI_BIG_W, UI_BIG_H, ui_big_digits[1], 0);
     set_temperature(24);
     draw_count = 0;
     record_draws = 1;
     ui_render(0);
     record_draws = 0;
-    expect_draw(0, 30, 0, UI_BIG_W, UI_BIG_H, ui_big_digits[4], 0);
-    expect_draw(1, 15, 0, UI_BIG_W, UI_BIG_H, ui_big_digits[2], 0);
-    assert(draw_log[2].width != UI_BIG_W);
+    expect_draw(1, 35, 0, UI_BIG_W, UI_BIG_H, ui_big_digits[4], 0);
+    expect_draw(2, 22, 0, UI_BIG_W, UI_BIG_H, ui_big_digits[2], 0);
+    assert(draw_log[3].width != UI_BIG_W);
 
-    /* The state banner is inverted only while heating towards the target. */
+    /* State: inverted pill while heating or holding, plain text when off. */
     realtime_enable(1);
     set_temperature(200);
     inverted_draws = 0;
@@ -765,26 +882,31 @@ static void test_rendering(void) {
     set_temperature(248);
     inverted_draws = 0;
     ui_render(0);
-    assert(!inverted_draws);
+    assert(inverted_draws == text_length(TXT_HOLD));
     realtime_enable(0);
     inverted_draws = 0;
     ui_render(0);
     assert(!inverted_draws);
 
-    /* Menu: the selected row is inverted, label and value together. */
+    /* Menu: the selected row inverts cursor, label and value. */
     screen = MENU;
     top = 0;
     select_item(ITEM_KP);
-    inverted_draws = draws = 0;
+    inverted_draws = 0;
     ui_render(0);
     len = format_item(ITEM_KP);
-    assert(inverted_draws == text_length(TXT_KP) + len);
-    /* Editing inverts only the value. */
+    assert(inverted_draws == 1u + text_length(TXT_KP) + len);
+    select_item(ITEM_EXIT);
+    inverted_draws = 0;
+    ui_render(0);
+    assert(inverted_draws == 1u + text_length(TXT_EXIT) + 1);
+    /* Edit: only the value is inverted. */
+    select_item(ITEM_CAL);
     screen = EDIT;
     inverted_draws = 0;
     ui_render(0);
-    assert(inverted_draws == len);
-    /* Every row renders inside the panel at every scroll position. */
+    assert(inverted_draws == format_item(ITEM_CAL));
+    /* Every row and every edit screen renders inside the panel. */
     screen = MENU;
     for (n = 0; n < 2 * ITEM_COUNT; ++n) {
         ui_input(BUTTON_EVENT_LEFT_RELEASE);
@@ -794,6 +916,20 @@ static void test_rendering(void) {
         ui_render(0);
         screen = MENU;
     }
+    /* Range lines fit at the extremes of every setting. */
+    for (n = 0; n < ITEM_COUNT; ++n) {
+        if (item_setting[n] == NO_SETTING || n == ITEM_MODE)
+            continue;
+        select_item(n);
+        screen = EDIT;
+        values[item_setting[n]] = descriptors[item_setting[n]].min;
+        ui_render(0);
+        values[item_setting[n]] = descriptors[item_setting[n]].max;
+        ui_render(0);
+        seed(250, 350, 100);
+    }
+    screen = MENU;
+
     /* Value formats. */
     values[SET_CAL] = 864;
     assert(format_item(ITEM_CAL) == 5 && field[0] == 8 && field[1] == 6 && field[2] == UI_G_DOT &&
@@ -801,18 +937,43 @@ static void test_rendering(void) {
     values[SET_CAL] = 1300;
     assert(format_item(ITEM_CAL) == 6 && field[3] == UI_G_DOT);
     values[SET_MAX] = 350;
-    assert(format_item(ITEM_MAX) == 4 && field[3] == UI_G_DEGREE);
+    assert(format_item(ITEM_MAX) == 5 && field[3] == UI_G_DEGREE && field[4] == UI_G_C);
     values[SET_KI] = 0;
     assert(format_item(ITEM_KI) == 1 && field[0] == 0);
+    values[SET_OFFSET] = SETTING_OFFSET_ZERO + 5;
+    assert(format_item(ITEM_OFFSET) == 4 && field[0] == UI_G_PLUS && field[1] == 5);
+    values[SET_OFFSET] = SETTING_OFFSET_ZERO - 12;
+    assert(format_item(ITEM_OFFSET) == 5 && field[0] == UI_G_MINUS && field[1] == 1 &&
+           field[2] == 2);
+    values[SET_OFFSET] = SETTING_OFFSET_ZERO;
+    assert(format_item(ITEM_OFFSET) == 3 && field[0] == 0);
     values[SET_MODE] = 1;
     assert(format_item(ITEM_MODE) == text_length(TXT_GRAPH));
-    assert(!format_item(ITEM_EXIT));
+    assert(!format_item(ITEM_EXIT) && !format_item(ITEM_COUNT));
     seed(250, 350, 100);
 
-    /* Fault screen: two centred lines and nothing inverted. */
+    /* The saved notice overlays the list, inverted, until it expires. */
+    toast = 2;
+    inverted_draws = 0;
+    ui_render(0);
+    assert(inverted_draws >= text_length(TXT_SAVED));
+    ui_render(1);
+    ui_render(1);
+    assert(!toast);
+    inverted_draws = 0;
+    select_item(ITEM_KP);
+    ui_render(0);
+    assert(inverted_draws == 1u + text_length(TXT_KP) + format_item(ITEM_KP));
+
+    /* Fault screens: inverted banner with the warning icon. */
     draws = inverted_draws = 0;
-    ui_fault();
-    assert(draws == text_length(TXT_FAULT1) + text_length(TXT_FAULT2) && !inverted_draws);
+    ui_fault(REALTIME_FAULT_SENSOR);
+    assert(inverted_draws == 1u + text_length(TXT_FAULT_SENSOR));
+    assert(draws == inverted_draws + 1 + text_length(TXT_S_POWER_OFF) + text_length(TXT_S_CHECK));
+    draws = inverted_draws = 0;
+    ui_fault(REALTIME_FAULT_HEATING);
+    assert(inverted_draws == 1u + text_length(TXT_FAULT_HEAT));
+    assert(draws == inverted_draws + 1 + text_length(TXT_S_NO_RISE) + text_length(TXT_S_POWER_OFF));
     screen = HOME;
 }
 
@@ -822,55 +983,82 @@ static void test_ui(void) {
     static const struct {
         uint8_t item;
         Setting field;
-    } edit_cases[] = {{ITEM_KP, SET_KP},   {ITEM_KI, SET_KI},   {ITEM_KD, SET_KD},
-                      {ITEM_MAX, SET_MAX}, {ITEM_MIN, SET_MIN}, {ITEM_CAL, SET_CAL}};
+    } edit_cases[] = {{ITEM_KP, SET_KP},        {ITEM_KI, SET_KI},   {ITEM_KD, SET_KD},
+                      {ITEM_MAX, SET_MAX},      {ITEM_MIN, SET_MIN}, {ITEM_CAL, SET_CAL},
+                      {ITEM_OFFSET, SET_OFFSET}};
     reset_realtime();
     seed(300, 350, 1);
 
-    /* Home: LEFT raises and RIGHT lowers the target; both toggle heating. */
+    /* Home: + (LEFT) raises, - (RIGHT) lowers, fast repeats step by 10. */
     screen = HOME;
     ui_input(BUTTON_EVENT_LEFT_RELEASE);
     assert(settings_get(SET_TARGET) == 301);
-    ui_input(BUTTON_STATE_RIGHT_HELD);
+    ui_input(BUTTON_EVENT_RIGHT_REPEAT);
     assert(settings_get(SET_TARGET) == 300);
+    ui_input(BUTTON_EVENT_RIGHT_REPEAT | BUTTON_EVENT_FAST);
+    assert(settings_get(SET_TARGET) == 290);
+    ui_input(BUTTON_EVENT_LEFT_REPEAT | BUTTON_EVENT_FAST);
+    ui_input(BUTTON_EVENT_LEFT_REPEAT | BUTTON_EVENT_FAST);
+    ui_input(BUTTON_EVENT_LEFT_REPEAT | BUTTON_EVENT_FAST);
+    assert(settings_get(SET_TARGET) == 320);
+    values[SET_MAX] = 315;
+    values[SET_TARGET] = 310;
+    ui_input(BUTTON_EVENT_LEFT_REPEAT | BUTTON_EVENT_FAST);
+    assert(settings_get(SET_TARGET) == 315);
+    seed(300, 350, 1);
     ui_input(BUTTON_EVENT_BOTH_TAP);
     assert(realtime_enabled());
     ui_input(BUTTON_EVENT_BOTH_TAP);
     assert(!realtime_enabled());
 
-    /* Holding both opens the menu at the top and switches heating off. */
+    /* Holding both opens the menu; heating keeps its state. */
     realtime_enable(1);
     top = 5;
     ui_input(BUTTON_EVENT_BOTH_HOLD);
-    assert(screen == MENU && selection == ITEM_KP && top == 0 && !realtime_enabled() && !heat);
-    assert(!ui_home());
+    assert(screen == MENU && selection == ITEM_KP && top == 0 && realtime_enabled());
+    assert(!ui_home() && !ui_editing());
 
-    /* LEFT moves down, RIGHT up, both wrap and keep the cursor visible. */
+    /* + moves down, - moves up, both wrap and keep the cursor visible. */
     for (n = 0; n < ITEM_COUNT; ++n) {
         assert(selection == n && selection >= top && selection < top + ROWS);
-        ui_input(BUTTON_EVENT_LEFT_RELEASE);
+        ui_input(n & 1 ? BUTTON_EVENT_LEFT_REPEAT : BUTTON_EVENT_LEFT_RELEASE);
     }
     assert(selection == ITEM_KP && top == 0);
     ui_input(BUTTON_EVENT_RIGHT_RELEASE);
     assert(selection == ITEM_EXIT && top == ITEM_COUNT - ROWS);
-    ui_input(BUTTON_EVENT_RIGHT_RELEASE);
+    ui_input(BUTTON_EVENT_RIGHT_REPEAT);
     assert(selection == ITEM_MODE && top == ITEM_COUNT - ROWS);
 
-    /* Each editable row edits exactly its own setting. */
+    /* Each editable row edits exactly its own setting; both short confirms. */
     for (n = 0; n < sizeof edit_cases / sizeof edit_cases[0]; ++n) {
         seed(300, 350, 1);
         screen = MENU;
         select_item(edit_cases[n].item);
         ui_input(BUTTON_EVENT_BOTH_TAP);
-        assert(screen == EDIT && selection == edit_cases[n].item);
+        assert(screen == EDIT && ui_editing() && selection == edit_cases[n].item);
         memcpy(before, values, sizeof before);
         ui_input(BUTTON_EVENT_RIGHT_RELEASE);
         for (item = 0; item < SET_COUNT; ++item)
             assert(values[item] == before[item] - (item == (unsigned)edit_cases[n].field));
-        ui_input(BUTTON_STATE_LEFT_HELD);
+        ui_input(BUTTON_EVENT_LEFT_REPEAT);
         assert(!memcmp(before, values, sizeof before));
         ui_input(BUTTON_EVENT_BOTH_TAP);
-        assert(screen == MENU && selection == edit_cases[n].item);
+        assert(screen == MENU && selection == edit_cases[n].item && !toast);
+
+        /* A changed value confirmed: kept, and the saved notice shows. */
+        ui_input(BUTTON_EVENT_BOTH_TAP);
+        ui_input(BUTTON_EVENT_RIGHT_RELEASE);
+        ui_input(BUTTON_EVENT_BOTH_TAP);
+        assert(screen == MENU && toast == 2);
+        assert(values[edit_cases[n].field] == before[edit_cases[n].field] - 1);
+
+        /* A changed value cancelled: restored. */
+        ui_input(BUTTON_EVENT_BOTH_TAP);
+        assert(screen == EDIT && edit_backup == before[edit_cases[n].field] - 1 && !toast);
+        ui_input(BUTTON_EVENT_LEFT_REPEAT | BUTTON_EVENT_FAST);
+        assert(values[edit_cases[n].field] != edit_backup);
+        ui_input(BUTTON_EVENT_BOTH_HOLD);
+        assert(screen == MENU && values[edit_cases[n].field] == before[edit_cases[n].field] - 1);
     }
 
     /* Display toggles in place; Exit and a long press return home. */
@@ -882,17 +1070,14 @@ static void test_ui(void) {
     ui_input(BUTTON_EVENT_BOTH_TAP);
     assert(screen == MENU && settings_get(SET_MODE) == 0);
     select_item(ITEM_EXIT);
+    realtime_enable(1);
     memcpy(before, values, sizeof before);
     ui_input(BUTTON_EVENT_BOTH_TAP);
-    assert(ui_home() && !realtime_enabled() && !memcmp(before, values, sizeof before));
+    assert(ui_home() && realtime_enabled() && !memcmp(before, values, sizeof before));
     ui_input(BUTTON_EVENT_BOTH_HOLD);
-    ui_input(BUTTON_EVENT_BOTH_TAP);
-    assert(screen == EDIT && selection == ITEM_KP);
-    ui_input(BUTTON_EVENT_BOTH_HOLD | BUTTON_EVENT_BOTH_TAP);
-    assert(ui_home());
     ui_input(BUTTON_EVENT_BOTH_HOLD);
-    ui_input(BUTTON_EVENT_BOTH_HOLD | BUTTON_EVENT_BOTH_TAP);
-    assert(ui_home());
+    assert(ui_home() && realtime_enabled());
+    realtime_enable(0);
 
     /* An out-of-range cursor never edits or opens anything. */
     seed(300, 350, 1);
@@ -901,23 +1086,26 @@ static void test_ui(void) {
         screen = EDIT;
         selection = n;
         ui_input(BUTTON_EVENT_LEFT_RELEASE);
-        assert(!memcmp(before, values, sizeof before));
-        ui_input(BUTTON_EVENT_BOTH_TAP);
-        assert(screen == MENU);
+        assert(!memcmp(before, values, sizeof before) && screen == MENU);
         selection = n;
         ui_input(BUTTON_EVENT_BOTH_TAP);
         assert(screen == MENU && selection == n);
+        screen = EDIT;
+        ui_render(0);
+        assert(screen == EDIT);
     }
 
     /* Random gestures keep the state machine and settings within range. */
     seed(300, 350, 1);
     screen = HOME;
     selection = top = 0;
-    for (n = 0; n < 20000; ++n) {
-        static const uint8_t gestures[] = {BUTTON_EVENT_LEFT_RELEASE, BUTTON_EVENT_RIGHT_RELEASE,
-                                           BUTTON_EVENT_BOTH_TAP,     BUTTON_EVENT_BOTH_HOLD,
-                                           BUTTON_STATE_LEFT_HELD,    BUTTON_STATE_RIGHT_HELD};
-        ui_input(gestures[(n * 17u + n / 7) % 6]);
+    for (n = 0; n < 40000; ++n) {
+        static const uint8_t gestures[] = {
+            BUTTON_EVENT_LEFT_RELEASE, BUTTON_EVENT_RIGHT_RELEASE,
+            BUTTON_EVENT_BOTH_TAP,     BUTTON_EVENT_BOTH_HOLD,
+            BUTTON_EVENT_LEFT_REPEAT,  BUTTON_EVENT_RIGHT_REPEAT | BUTTON_EVENT_FAST,
+            BUTTON_EVENT_ALL_RELEASED};
+        ui_input(gestures[(n * 17u + n / 7) % 7]);
         assert(screen <= EDIT && selection < ITEM_COUNT);
         assert(selection >= top && selection < top + ROWS);
         for (item = 0; item < SET_COUNT; ++item)
@@ -926,6 +1114,7 @@ static void test_ui(void) {
             ui_render(n & 1);
     }
     screen = HOME;
+    toast = 0;
     realtime_enable(0);
     reset_realtime();
 }
@@ -937,7 +1126,7 @@ static void test_release_persistence(void) {
     seed(300, 350, 1);
     screen = HOME;
     pending_button_events = BUTTON_EVENT_ALL_RELEASED;
-    held_states = single_release_pending = 0;
+    single_release_pending = 0;
     single_hold_ticks[0] = single_hold_ticks[1] = both_hold_ticks = 0;
     both_gesture = was_pressed = 0;
     gesture_blocked = 1;
@@ -969,7 +1158,7 @@ static void test_release_persistence(void) {
     /* Accumulated target release plus long entry must save on the new page. */
     buttons_tick(1);
     buttons_tick(0);
-    for (n = 0; n < 500; ++n)
+    for (n = 0; n < 1000; ++n)
         buttons_tick(3);
     keys = run_home();
     assert(keys == (BUTTON_EVENT_LEFT_RELEASE | BUTTON_EVENT_BOTH_HOLD));
@@ -982,47 +1171,79 @@ static void test_release_persistence(void) {
     run_persistence(keys);
     assert(!settings_dirty() && settings_get(SET_TARGET) == 302);
 
-    /* Settings input precedes rendering; a release-created edit is committed. */
-    screen = EDIT;
+    /* An open edit is not committed on release; confirming it is. */
+    screen = MENU;
     select_item(ITEM_KI);
+    buttons_tick(1);
+    buttons_tick(3);
+    buttons_tick(0);
+    keys = run_settings();
+    assert(keys == (BUTTON_EVENT_BOTH_TAP | BUTTON_EVENT_ALL_RELEASED) && ui_editing());
+    run_persistence(keys);
     buttons_tick(2);
     buttons_tick(0);
     keys = run_settings();
-    assert(settings_get(SET_KI) == 19 && settings_dirty());
+    assert(settings_get(SET_KI) == 19 && settings_dirty() && ui_editing());
     assert(!buttons_take());
+    run_persistence(keys);
+    assert(settings_dirty() && eeprom[0x204] == 20);
+    buttons_tick(1);
+    buttons_tick(3);
+    buttons_tick(0);
+    keys = run_settings();
+    assert(!ui_editing() && toast == 2);
     run_persistence(keys);
     assert(!settings_dirty() && eeprom[0x204] == 19);
 
+    /* A cancelled edit restores the value and commits nothing new. */
+    buttons_tick(1);
+    buttons_tick(3);
+    buttons_tick(0);
+    run_persistence(run_settings());
+    buttons_tick(1);
+    buttons_tick(0);
+    run_persistence(run_settings());
+    assert(settings_get(SET_KI) == 20 && ui_editing());
+    for (n = 0; n < 1000; ++n)
+        buttons_tick(3);
+    buttons_tick(0);
+    keys = run_settings();
+    assert(!ui_editing() && settings_get(SET_KI) == 19);
+    run_persistence(keys);
+    assert(eeprom[0x204] == 19);
+
     /* Partial release while another button is held must not commit. */
+    screen = HOME;
     for (n = 0; n < 500; ++n)
         buttons_tick(1);
     buttons_tick(3);
     buttons_tick(1);
-    keys = run_settings();
-    assert(keys == (BUTTON_EVENT_RIGHT_RELEASE | BUTTON_STATE_LEFT_HELD));
+    keys = run_home();
+    assert(keys == (BUTTON_EVENT_RIGHT_RELEASE | BUTTON_EVENT_LEFT_REPEAT));
     run_persistence(keys);
     assert(settings_dirty());
     buttons_tick(0);
-    keys = run_settings();
+    keys = run_home();
     run_persistence(keys);
-    assert(!settings_dirty() && settings_get(SET_KI) == 20);
+    assert(!settings_dirty() && settings_get(SET_TARGET) == 302);
 
     /* A settings-to-home transition forwards its release, not a second take. */
     settings_edit(SET_MODE, 1);
     screen = MENU;
     select_item(ITEM_EXIT);
+    buttons_tick(1);
     buttons_tick(3);
     buttons_tick(0);
     keys = run_settings();
     assert(keys == (BUTTON_EVENT_BOTH_TAP | BUTTON_EVENT_ALL_RELEASED));
-    assert(ui_home() && rendered_screen == HOME && !realtime_enabled());
+    assert(ui_home() && rendered_screen == HOME);
     run_persistence(keys);
     assert(!settings_dirty() && eeprom[0x600] == 1 && !buttons_take());
 
     /* Entry and its final release can also coalesce into the same snapshot. */
     buttons_tick(1);
     buttons_tick(0);
-    for (n = 0; n < 500; ++n)
+    for (n = 0; n < 1000; ++n)
         buttons_tick(3);
     buttons_tick(0);
     keys = run_home();
@@ -1047,13 +1268,58 @@ static void test_release_persistence(void) {
     adc_temperature = 1000;
 }
 
+/* Detached sensor through the real loop: full power, no rise, fault in a minute. */
+/* One controller period with the main loop sampling 30 times. */
+static void run_second(void) {
+    unsigned k;
+    for (k = 0; k < 30 && !fault; ++k) {
+        ticks(k < 29 ? 33 : 43);
+        run_home();
+    }
+}
+
+static void test_runaway(void) {
+    unsigned n;
+    uint16_t code = adc_for_temperature(40);
+    reset_realtime();
+    seed(300, 350, 1);
+    pid_reset();
+    protect_reset();
+    screen = HOME;
+    primed = 0;
+    fault_reason = REALTIME_FAULT_SENSOR;
+    adc_temperature = code;
+    adc_reference = 1477;
+    realtime_enable(1);
+    for (n = 0; n < 100 && !fault; ++n)
+        run_second();
+    assert(fault && !heat && n >= 60 && n <= 63);
+    assert(realtime_fault_reason() == REALTIME_FAULT_HEATING);
+    /* With the same conditions but a rising plate, no fault. */
+    reset_realtime();
+    pid_reset();
+    protect_reset();
+    primed = 0;
+    realtime_enable(1);
+    for (n = 0; n < 200; ++n) {
+        adc_temperature = adc_for_temperature(40 + n / 10);
+        run_second();
+        assert(!fault);
+    }
+    reset_realtime();
+    fault_reason = REALTIME_FAULT_SENSOR;
+    adc_temperature = 1000;
+    primed = 0;
+    realtime_enable(0);
+}
+
 static void test_pipeline(void) {
     reset_realtime();
     seed(300, 350, 1);
     pid_reset();
     screen = HOME;
     primed = 0;
-    pending_button_events = held_states = was_pressed = single_release_pending = 0;
+    pending_button_events = was_pressed = single_release_pending = 0;
     both_gesture = gesture_blocked = 0;
     adc_temperature = 1000;
     adc_reference = 1477;
@@ -1071,12 +1337,14 @@ int main(void) {
     test_settings();
     test_pid();
     test_buttons();
+    test_protect();
     test_realtime();
     test_measurements();
     test_rendering();
     test_ui();
     test_release_persistence();
+    test_runaway();
     test_pipeline();
-    puts("Application tests passed: settings, PID, buttons, realtime, measurements, UI");
+    puts("Application tests passed: settings, PID, buttons, protection, realtime, measurements, UI");
     return 0;
 }

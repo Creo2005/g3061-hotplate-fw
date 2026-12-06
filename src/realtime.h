@@ -7,7 +7,11 @@ void realtime_tick(void);
 uint8_t realtime_take(void);
 void realtime_enable(uint8_t enabled);
 uint8_t realtime_enabled(void);
-void realtime_fault(void);
+#define REALTIME_FAULT_SENSOR 0
+#define REALTIME_FAULT_HEATING 1
+void realtime_fault(void);         /* sensor or supply reading out of range */
+void realtime_fault_heating(void); /* heating without temperature rise */
+uint8_t realtime_fault_reason(void);
 uint8_t realtime_faulted(void);
 void realtime_pause(void);
 void realtime_resume(void);

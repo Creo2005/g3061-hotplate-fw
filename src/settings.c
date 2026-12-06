@@ -20,11 +20,13 @@ static const __code SettingDescriptor descriptors[SET_COUNT] = {
     /* Temperature scale around 25 C, in thousandths. Shares the limits'
      * sector, so it is rewritten after the erase done for SET_MAX. */
     {0x0408, 700, 1300, 1000}, /* Calibration */
+    /* Offset in degrees, biased by 30: 0..60 is -30..+30 C. Same sector. */
+    {0x040A, 0, 60, 30}, /* Offset */
 };
 
 static uint16_t values[SET_COUNT];
 static uint8_t dirty;
-static const __code uint8_t groups[SET_COUNT] = {1, 2, 2, 2, 4, 4, 8, 4};
+static const __code uint8_t groups[SET_COUNT] = {1, 2, 2, 2, 4, 4, 8, 4, 4};
 
 static void clamp_target(void) {
     uint16_t old = values[SET_TARGET];
@@ -63,23 +65,42 @@ uint16_t settings_get(Setting field) {
     return values[field];
 }
 
-void settings_edit(Setting field, int8_t direction) {
-    uint16_t low = descriptors[field].min, high = descriptors[field].max, old = values[field];
+void settings_limits(Setting field, uint16_t *low, uint16_t *high) {
+    *low = descriptors[field].min;
+    *high = descriptors[field].max;
     if (field == SET_TARGET) {
-        low = values[SET_MIN];
-        high = values[SET_MAX];
+        *low = values[SET_MIN];
+        *high = values[SET_MAX];
     } else if (field == SET_MAX) {
-        if (low <= values[SET_MIN])
-            low = values[SET_MIN] + 1;
+        if (*low <= values[SET_MIN])
+            *low = values[SET_MIN] + 1;
     } else if (field == SET_MIN) {
-        if (high >= values[SET_MAX])
-            high = values[SET_MAX] - 1;
+        if (*high >= values[SET_MAX])
+            *high = values[SET_MAX] - 1;
     }
+}
+
+void settings_edit(Setting field, int8_t direction) {
+    uint16_t low, high, old = values[field];
+    settings_limits(field, &low, &high);
     if (direction > 0 && old < high)
         ++values[field];
     if (direction < 0 && old > low)
         --values[field];
     if (old != values[field])
+        dirty |= groups[field];
+    clamp_target();
+}
+
+void settings_set(Setting field, uint16_t value) {
+    uint16_t low, high, old = values[field];
+    settings_limits(field, &low, &high);
+    if (value < low)
+        value = low;
+    if (value > high)
+        value = high;
+    values[field] = value;
+    if (old != value)
         dirty |= groups[field];
     clamp_target();
 }

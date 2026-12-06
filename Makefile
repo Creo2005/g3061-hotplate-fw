@@ -41,7 +41,7 @@ CFLAGS  := $(MCU_FLAGS) --fsigned-char --opt-code-speed -Isrc \
            -I$(HAL_DIR)/include $(HAL_FLAGS)
 LFLAGS  := $(MCU_FLAGS) --out-fmt-ihx
 
-APP_SRCS := settings.c measurements.c pid.c buttons.c realtime.c ui.c
+APP_SRCS := settings.c measurements.c pid.c buttons.c realtime.c protect.c ui.c
 SRCS := main.c $(APP_SRCS) ADC.c temperature.c oled.c soft_i2c.c EEPROM.c timer0.c
 # SDCC 4.6.0 runtime source, with DUAL_DPTR=1 for the STC8H's DPS selector.
 RELS := $(SRCS:%.c=$(BUILD)/%.rel) $(BUILD)/fw_sys.rel $(BUILD)/fw_adc.rel $(BUILD)/crtxinit.rel

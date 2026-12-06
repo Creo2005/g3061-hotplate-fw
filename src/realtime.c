@@ -4,6 +4,7 @@
 static uint16_t phase;
 static volatile uint16_t pending, active, age = 2000;
 static volatile uint8_t events;
+static uint8_t fault_reason = REALTIME_FAULT_SENSOR;
 static volatile __BIT enabled, fault, paused, waiting = 1, fresh;
 
 void realtime_tick(void) {
@@ -54,6 +55,13 @@ void realtime_fault(void) {
     pending = active = 0;
     heat = 0;
     EA = saved;
+}
+void realtime_fault_heating(void) {
+    fault_reason = REALTIME_FAULT_HEATING;
+    realtime_fault();
+}
+uint8_t realtime_fault_reason(void) {
+    return fault_reason;
 }
 void realtime_pause(void) {
     uint8_t saved = EA;

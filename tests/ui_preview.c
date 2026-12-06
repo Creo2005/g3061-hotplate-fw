@@ -107,6 +107,10 @@ int main(void) {
     temperature = 24;
     duty = 0;
     frame("03_home_off");
+    centivolts = 520;
+    ui_render(1);
+    frame("04_home_low_supply");
+    centivolts = 2004;
 
     enabled = 1;
     values[SET_MODE] = 1;
@@ -114,28 +118,42 @@ int main(void) {
         temperature = n < 60 ? 24 + n * 3 : 218 + (n % 5 == 0);
         ui_render(1);
     }
-    frame("04_home_graph");
+    duty = 310;
+    frame("05_home_graph");
     values[SET_MODE] = 0;
 
     ui_input(BUTTON_EVENT_BOTH_HOLD);
-    frame("05_menu_top");
+    frame("06_menu_top");
     ui_input(BUTTON_EVENT_BOTH_TAP);
-    frame("06_menu_edit_kp");
-    ui_input(BUTTON_EVENT_BOTH_TAP);
+    frame("07_edit_kp");
+    ui_input(BUTTON_EVENT_BOTH_HOLD);
     for (n = 0; n < 5; ++n)
         ui_input(BUTTON_EVENT_LEFT_RELEASE);
-    frame("07_menu_calibration");
-    values[SET_CAL] = 864;
+    frame("08_menu_calibration");
     ui_input(BUTTON_EVENT_BOTH_TAP);
-    frame("08_menu_edit_calibration");
+    for (n = 0; n < 136; ++n)
+        ui_input(BUTTON_EVENT_RIGHT_RELEASE);
+    frame("09_edit_calibration");
     ui_input(BUTTON_EVENT_BOTH_TAP);
+    ui_render(0);
+    save("10_menu_saved");
+    ui_input(BUTTON_EVENT_LEFT_RELEASE);
+    ui_input(BUTTON_EVENT_BOTH_TAP);
+    for (n = 0; n < 5; ++n)
+        ui_input(BUTTON_EVENT_RIGHT_RELEASE);
+    frame("11_edit_offset");
+    ui_input(BUTTON_EVENT_BOTH_HOLD);
     ui_input(BUTTON_EVENT_LEFT_RELEASE);
     ui_input(BUTTON_EVENT_LEFT_RELEASE);
-    frame("09_menu_end");
+    for (n = 0; n < 4; ++n)
+        ui_render(1);
+    frame("12_menu_end");
     ui_input(BUTTON_EVENT_BOTH_HOLD);
 
-    ui_fault();
-    save("10_fault");
+    ui_fault(REALTIME_FAULT_SENSOR);
+    save("13_fault_sensor");
+    ui_fault(REALTIME_FAULT_HEATING);
+    save("14_fault_heating");
     puts("preview frames written to build/preview");
     return 0;
 }
