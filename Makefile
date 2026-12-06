@@ -132,6 +132,12 @@ $(BUILD)/hal_test: tests/hal_test.c $(SRC_DIR)/ADC.c $(HAL_DIR)/src/fw_adc.c $(S
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Wno-parentheses \
 		-I$(HAL_DIR)/include $< -o $@
 
+preview: tests/ui_preview.c $(SRC_DIR)/ui.c $(SRC_DIR)/ui_font.h $(SRC_DIR)/oled.c $(SRC_DIR)/settings.c | $(BUILD)
+	mkdir -p $(BUILD)/preview
+	$(HOST_CC) $(HOST_FLAGS) -I$(HAL_DIR)/include tests/ui_preview.c -o $(BUILD)/ui_preview
+	"$(BUILD)/ui_preview"
+	python3 tools/preview_png.py $(BUILD)/preview
+
 format:
 	$(CLANG_FORMAT) --style=file -i $(FORMAT_FILES)
 
@@ -144,4 +150,4 @@ clang-tidy:
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all clean test test-sanitize format format-check clang-tidy
+.PHONY: all clean test test-sanitize preview format format-check clang-tidy
