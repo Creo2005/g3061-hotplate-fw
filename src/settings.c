@@ -22,11 +22,27 @@ static const __code SettingDescriptor descriptors[SET_COUNT] = {
     {0x0408, 700, 1300, 1000}, /* Calibration */
     /* Offset in degrees, biased by 30: 0..60 is -30..+30 C. Same sector. */
     {0x040A, 0, 60, 30}, /* Offset */
+    /* Active profile: 0 plain, 1 Sn63Pb37, 2 Sn42Bi58. Display-mode sector. */
+    {0x0602, 0, 2, 0}, /* Profile */
+    /* Reflow profiles, own sector: preheat C/s, soak C/s, peak C/s. */
+    {0x0800, 50, 250, 150},  /* 1: preheat to */
+    {0x0802, 10, 600, 75},   /* 1: preheat time */
+    {0x0804, 50, 250, 165},  /* 1: soak to */
+    {0x0806, 0, 600, 60},    /* 1: soak time */
+    {0x0808, 100, 300, 215}, /* 1: peak */
+    {0x080A, 0, 120, 20},    /* 1: peak time */
+    {0x080C, 50, 250, 100},  /* 2: preheat to */
+    {0x080E, 10, 600, 60},   /* 2: preheat time */
+    {0x0810, 50, 250, 130},  /* 2: soak to */
+    {0x0812, 0, 600, 75},    /* 2: soak time */
+    {0x0814, 100, 300, 170}, /* 2: peak */
+    {0x0816, 0, 120, 10},    /* 2: peak time */
 };
 
 static uint16_t values[SET_COUNT];
 static uint8_t dirty;
-static const __code uint8_t groups[SET_COUNT] = {1, 2, 2, 2, 4, 4, 8, 4, 4};
+static const __code uint8_t groups[SET_COUNT] = {1,  2,  2,  2,  4,  4,  8,  4,  4,  8,  16,
+                                                 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16};
 
 static void clamp_target(void) {
     uint16_t old = values[SET_TARGET];
@@ -114,7 +130,7 @@ void settings_commit(void) {
     for (n = 0; n < SET_COUNT; ++n) {
         if (!(dirty & groups[n]))
             continue;
-        if (n == SET_TARGET || n == SET_KP || n == SET_MAX || n == SET_MODE)
+        if (n == SET_TARGET || n == SET_KP || n == SET_MAX || n == SET_MODE || n == SET_P1_PRE_T)
             EEPROM_SectorErase(descriptors[n].address);
         bytes[0] = (uint8_t)values[n];
         bytes[1] = (uint8_t)(values[n] >> 8);

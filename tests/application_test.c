@@ -26,6 +26,7 @@ static volatile uint8_t EA = 1, heat;
 #include "../src/buttons.c"
 #include "../src/realtime.c"
 #include "../src/protect.c"
+#include "../src/profile.c"
 #include "../src/temperature.c"
 #include "../src/measurements.c"
 #include "../src/ui.c"
@@ -55,8 +56,8 @@ static void mock_p1(uint8_t pins, uint8_t mode);
 #include "../src/main.c"
 #undef main
 
-static uint8_t eeprom[0x800];
-static unsigned erases[4], writes[SET_COUNT], reads[SET_COUNT], displays, draws;
+static uint8_t eeprom[0xa00];
+static unsigned erases[5], writes[SET_COUNT], reads[SET_COUNT], displays, draws;
 static unsigned inverted_draws;
 static struct {
     uint8_t x, y, width, height, inverted;
@@ -114,8 +115,9 @@ static void reset_realtime(void) {
 }
 
 /* EEPROM layout, in Setting order; test_settings checks it against settings.c. */
-static const uint16_t addresses[SET_COUNT] = {0,     0x200, 0x204, 0x208, 0x400,
-                                              0x404, 0x600, 0x408, 0x40A};
+static const uint16_t addresses[SET_COUNT] = {
+    0,     0x200, 0x204, 0x208, 0x400, 0x404, 0x600, 0x408, 0x40A, 0x602, 0x800,
+    0x802, 0x804, 0x806, 0x808, 0x80A, 0x80C, 0x80E, 0x810, 0x812, 0x814, 0x816};
 
 static unsigned address_index(uint16_t address) {
     unsigned n;
@@ -244,7 +246,9 @@ void OLED_DrawBitmap(uint8_t x, uint8_t y, uint8_t width, uint8_t height, const 
 }
 
 static void seed(uint16_t target, uint16_t maximum, uint16_t minimum) {
-    const uint16_t defaults[SET_COUNT] = {target, 10, 20, 30, maximum, minimum, 0, 1000, 30};
+    const uint16_t defaults[SET_COUNT] = {target, 10, 20,  30, maximum, minimum, 0,   1000,
+                                          30,     0,  150, 75, 165,     60,      215, 20,
+                                          100,    60, 130, 75, 170,     10};
     unsigned n;
     memset(eeprom, 0xff, sizeof eeprom);
     for (n = 0; n < SET_COUNT; ++n) {
@@ -272,7 +276,9 @@ static void test_settings(void) {
     assert(settings_get(SET_MIN) == 0 && settings_get(SET_MODE) == 0);
     assert(settings_get(SET_KP) == 112 && settings_get(SET_KI) == 4 && settings_get(SET_KD) == 160);
     assert(settings_get(SET_CAL) == 1000);
-    assert(settings_dirty() == 15);
+    assert(settings_get(SET_PROFILE) == 0 && settings_get(SET_P1_PEAK_T) == 215 &&
+           settings_get(SET_P2_PEAK_T) == 170);
+    assert(settings_dirty() == 31);
     seed(300, 350, 1);
     for (n = 0; n < SET_COUNT; ++n)
         assert(reads[n] == 2);
@@ -291,14 +297,16 @@ static void test_settings(void) {
     assert(!settings_dirty());
     for (n = 0; n < 4; ++n)
         assert(erases[n] == 1);
+    assert(erases[4] == 0); /* profile sector untouched */
     /* Calibration shares the limits' sector, so it is rewritten with them. */
     for (n = 0; n < SET_COUNT; ++n)
-        assert(writes[n] == 1);
+        assert(writes[n] == (n < SET_P1_PRE_T));
     assert(eeprom[0] == 45 && eeprom[1] == 1);
     assert(eeprom[0x200] == 11 && eeprom[0x204] == 19 && eeprom[0x208] == 31);
     assert(eeprom[0x400] == 93 && eeprom[0x401] == 1 && eeprom[0x404] == 2 && eeprom[0x600] == 1);
     assert(eeprom[0x408] == 0xe8 && eeprom[0x409] == 3 && eeprom[0x40A] == 30);
-    assert(eeprom[0x202] == 255 && eeprom[0x403] == 255 && eeprom[0x602] == 255);
+    assert(eeprom[0x202] == 255 && eeprom[0x403] == 255 && eeprom[0x602] == 0 &&
+           eeprom[0x604] == 255);
     settings_load();
     assert(settings_get(SET_TARGET) == 301 && !settings_dirty());
     /* Minimum not below maximum and target above maximum fall back to defaults. */
@@ -815,25 +823,48 @@ static void expect_draw(unsigned n, uint8_t x, uint8_t y, uint8_t width, uint8_t
            draw_log[n].inverted == inverted);
 }
 
+/* Rows of the main menu. */
+enum { M_PROFILE, M_KP, M_KI, M_KD, M_MAX, M_MIN, M_CAL, M_OFFSET, M_MODE, M_EXIT, M_COUNT };
+
+static void open_menu(uint8_t which, uint8_t index) {
+    screen = MENU;
+    open_list(which, index);
+}
+
 /* Rendering: layout anchors, inversion and bounds. The mocks assert every
  * bitmap, rectangle, line and pixel stays on the 128x32 panel; the OLED
  * suite verifies the pixels these calls produce. */
 static void test_rendering(void) {
-    unsigned mode, on, n, len;
+    unsigned mode, on, n, k, l, profile;
     static const uint16_t temps[] = {0, 7, 24, 99, 187, 249, 250, 260, 359, 479};
+    assert(lists[LIST_MAIN].count == M_COUNT);
     seed(250, 350, 100);
     screen = HOME;
-    for (mode = 0; mode < 2; ++mode)
-        for (on = 0; on < 2; ++on)
-            for (n = 0; n < sizeof temps / sizeof temps[0]; ++n) {
-                values[SET_MODE] = mode;
-                realtime_enable(on);
-                set_temperature(temps[n]);
-                voltage_centivolts = n * 1111u; /* includes the low-supply notice */
-                ui_render(n & 1);
-            }
+    for (profile = 0; profile <= PROFILE_COUNT; ++profile)
+        for (mode = 0; mode < 2; ++mode)
+            for (on = 0; on < 2; ++on)
+                for (n = 0; n < sizeof temps / sizeof temps[0]; ++n) {
+                    values[SET_PROFILE] = profile;
+                    values[SET_MODE] = mode;
+                    realtime_enable(on);
+                    set_temperature(temps[n]);
+                    voltage_centivolts = n * 1111u; /* includes the low-supply notice */
+                    ui_render(n & 1);
+                }
+    /* Every profile stage renders, with times past ten minutes. */
+    values[SET_MODE] = 0;
+    values[SET_PROFILE] = 1;
+    profile_start(1, 25);
+    for (n = 0; n < 1500 && profile_stage() != PROFILE_DONE; ++n) {
+        profile_tick(n < 1000 ? 220 : 40);
+        ui_render(0);
+    }
+    assert(profile_stage() == PROFILE_DONE);
+    ui_render(0);
+    profile_stop();
     realtime_enable(0);
     voltage_centivolts = 2000;
+    seed(250, 350, 100);
 
     /* Graph history uses the 29-pixel plot height. */
     values[SET_MODE] = 1;
@@ -853,7 +884,7 @@ static void test_rendering(void) {
     assert(history[100] == 0);
     seed(250, 350, 100);
 
-    /* Home: thermometer, then large digits right-aligned at x 48. */
+    /* Home: thermometer (or the profile number), then large digits. */
     values[SET_MODE] = 0;
     set_temperature(187);
     draw_count = 0;
@@ -864,14 +895,17 @@ static void test_rendering(void) {
     expect_draw(1, 35, 0, UI_BIG_W, UI_BIG_H, ui_big_digits[7], 0);
     expect_draw(2, 22, 0, UI_BIG_W, UI_BIG_H, ui_big_digits[8], 0);
     expect_draw(3, 9, 0, UI_BIG_W, UI_BIG_H, ui_big_digits[1], 0);
+    values[SET_PROFILE] = 2;
     set_temperature(24);
     draw_count = 0;
     record_draws = 1;
     ui_render(0);
     record_draws = 0;
+    expect_draw(0, 0, 6, UI_ICON_CIRCLE1_W, UI_ICON_CIRCLE1_H, ui_icon_circle2, 0);
     expect_draw(1, 35, 0, UI_BIG_W, UI_BIG_H, ui_big_digits[4], 0);
     expect_draw(2, 22, 0, UI_BIG_W, UI_BIG_H, ui_big_digits[2], 0);
     assert(draw_log[3].width != UI_BIG_W);
+    values[SET_PROFILE] = 0;
 
     /* State: inverted pill while heating or holding, plain text when off. */
     realtime_enable(1);
@@ -887,72 +921,86 @@ static void test_rendering(void) {
     inverted_draws = 0;
     ui_render(0);
     assert(!inverted_draws);
-
-    /* Menu: the selected row inverts cursor, label and value. */
-    screen = MENU;
-    top = 0;
-    select_item(ITEM_KP);
+    /* A running profile names its stage in the pill. */
+    values[SET_PROFILE] = 1;
+    profile_start(1, 24);
+    realtime_enable(1);
     inverted_draws = 0;
     ui_render(0);
-    len = format_item(ITEM_KP);
-    assert(inverted_draws == 1u + text_length(TXT_KP) + len);
-    select_item(ITEM_EXIT);
+    assert(inverted_draws == text_length(TXT_ST_PRE));
+    profile_stop();
+    realtime_enable(0);
+    values[SET_PROFILE] = 0;
+
+    /* Menu: the selected row inverts cursor, label and value. */
+    open_menu(LIST_MAIN, M_KP);
+    inverted_draws = 0;
+    ui_render(0);
+    assert(inverted_draws == 1u + text_length(TXT_KP) + format_row(&main_items[M_KP]));
+    select_item(M_EXIT);
     inverted_draws = 0;
     ui_render(0);
     assert(inverted_draws == 1u + text_length(TXT_EXIT) + 1);
+    select_item(M_PROFILE);
+    inverted_draws = 0;
+    ui_render(0);
+    assert(inverted_draws == 1u + text_length(TXT_PROFILE) + text_length(TXT_P_NORMAL));
+    /* Profile rows: cursor, number, name, and the check on the active one. */
+    open_menu(LIST_PROFILE, 1);
+    inverted_draws = 0;
+    ui_render(0);
+    assert(inverted_draws == 1u + 1 + text_length(TXT_P_PB));
+    values[SET_PROFILE] = 1;
+    inverted_draws = 0;
+    ui_render(0);
+    assert(inverted_draws == 1u + 1 + text_length(TXT_P_PB) + 1);
+    values[SET_PROFILE] = 0;
     /* Edit: only the value is inverted. */
-    select_item(ITEM_CAL);
+    open_menu(LIST_MAIN, M_CAL);
     screen = EDIT;
     inverted_draws = 0;
     ui_render(0);
-    assert(inverted_draws == format_item(ITEM_CAL));
-    /* Every row and every edit screen renders inside the panel. */
-    screen = MENU;
-    for (n = 0; n < 2 * ITEM_COUNT; ++n) {
-        ui_input(BUTTON_EVENT_LEFT_RELEASE);
-        assert(selection >= top && selection < top + ROWS && top + ROWS <= ITEM_COUNT);
-        ui_render(0);
-        screen = EDIT;
-        ui_render(0);
-        screen = MENU;
-    }
-    /* Range lines fit at the extremes of every setting. */
-    for (n = 0; n < ITEM_COUNT; ++n) {
-        if (item_setting[n] == NO_SETTING || n == ITEM_MODE)
-            continue;
-        select_item(n);
-        screen = EDIT;
-        values[item_setting[n]] = descriptors[item_setting[n]].min;
-        ui_render(0);
-        values[item_setting[n]] = descriptors[item_setting[n]].max;
-        ui_render(0);
-        seed(250, 350, 100);
-    }
-    screen = MENU;
+    assert(inverted_draws == format_row(&main_items[M_CAL]));
+    /* Every row of every list, and every edit screen at the extremes of its
+     * range, renders inside the panel. */
+    for (l = 0; l < LIST_COUNT; ++l)
+        for (k = 0; k < lists[l].count; ++k) {
+            const __code MenuItem *item = &lists[l].items[k];
+            open_menu(l, k);
+            ui_render(0);
+            if (!editable(item))
+                continue;
+            screen = EDIT;
+            values[item->arg] = descriptors[item->arg].min;
+            ui_render(0);
+            values[item->arg] = descriptors[item->arg].max;
+            ui_render(0);
+            seed(250, 350, 100);
+        }
 
     /* Value formats. */
-    values[SET_CAL] = 864;
-    assert(format_item(ITEM_CAL) == 5 && field[0] == 8 && field[1] == 6 && field[2] == UI_G_DOT &&
-           field[3] == 4 && field[4] == UI_G_PERCENT);
-    values[SET_CAL] = 1300;
-    assert(format_item(ITEM_CAL) == 6 && field[3] == UI_G_DOT);
-    values[SET_MAX] = 350;
-    assert(format_item(ITEM_MAX) == 5 && field[3] == UI_G_DEGREE && field[4] == UI_G_C);
-    values[SET_KI] = 0;
-    assert(format_item(ITEM_KI) == 1 && field[0] == 0);
-    values[SET_OFFSET] = SETTING_OFFSET_ZERO + 5;
-    assert(format_item(ITEM_OFFSET) == 4 && field[0] == UI_G_PLUS && field[1] == 5);
-    values[SET_OFFSET] = SETTING_OFFSET_ZERO - 12;
-    assert(format_item(ITEM_OFFSET) == 5 && field[0] == UI_G_MINUS && field[1] == 1 &&
-           field[2] == 2);
-    values[SET_OFFSET] = SETTING_OFFSET_ZERO;
-    assert(format_item(ITEM_OFFSET) == 3 && field[0] == 0);
-    values[SET_MODE] = 1;
-    assert(format_item(ITEM_MODE) == text_length(TXT_GRAPH));
-    assert(!format_item(ITEM_EXIT) && !format_item(ITEM_COUNT));
-    seed(250, 350, 100);
+    assert(put_value(0, SET_CAL, 864) == 5 && field[0] == 8 && field[1] == 6 &&
+           field[2] == UI_G_DOT && field[3] == 4 && field[4] == UI_G_PERCENT);
+    assert(put_value(0, SET_CAL, 1300) == 6 && field[3] == UI_G_DOT);
+    assert(put_value(0, SET_MAX, 350) == 5 && field[3] == UI_G_DEGREE && field[4] == UI_G_C);
+    assert(put_value(0, SET_P2_PEAK_T, 170) == 5 && field[4] == UI_G_C);
+    assert(put_value(0, SET_P1_SOAK_S, 60) == 3 && field[2] == UI_G_SECONDS);
+    assert(put_value(0, SET_KI, 0) == 1 && field[0] == 0);
+    assert(put_value(0, SET_OFFSET, SETTING_OFFSET_ZERO + 5) == 4 && field[0] == UI_G_PLUS &&
+           field[1] == 5);
+    assert(put_value(0, SET_OFFSET, SETTING_OFFSET_ZERO - 12) == 5 && field[0] == UI_G_MINUS &&
+           field[1] == 1 && field[2] == 2);
+    assert(put_value(0, SET_OFFSET, SETTING_OFFSET_ZERO) == 3 && field[0] == 0);
+    assert(put_value(0, SET_MODE, 1) == text_length(TXT_GRAPH));
+    assert(!format_row(&main_items[M_EXIT]) && !format_row(0));
+    values[SET_PROFILE] = 2;
+    assert(format_row(&main_items[M_PROFILE]) == text_length(TXT_P_BI));
+    values[SET_PROFILE] = 0;
+    assert(row_profile(&profile_items[4]) == 2 && row_profile(&p1_items[5]) == 1 &&
+           row_profile(&p2_items[0]) == 2 && !row_profile(&main_items[M_KP]));
 
     /* The saved notice overlays the list, inverted, until it expires. */
+    open_menu(LIST_MAIN, M_KP);
     toast = 2;
     inverted_draws = 0;
     ui_render(0);
@@ -961,9 +1009,8 @@ static void test_rendering(void) {
     ui_render(1);
     assert(!toast);
     inverted_draws = 0;
-    select_item(ITEM_KP);
     ui_render(0);
-    assert(inverted_draws == 1u + text_length(TXT_KP) + format_item(ITEM_KP));
+    assert(inverted_draws == 1u + text_length(TXT_KP) + format_row(&main_items[M_KP]));
 
     /* Fault screens: inverted banner with the warning icon. */
     draws = inverted_draws = 0;
@@ -978,18 +1025,12 @@ static void test_rendering(void) {
 }
 
 static void test_ui(void) {
-    unsigned n, item;
+    unsigned n, k, l, item;
     uint16_t before[SET_COUNT];
-    static const struct {
-        uint8_t item;
-        Setting field;
-    } edit_cases[] = {{ITEM_KP, SET_KP},        {ITEM_KI, SET_KI},   {ITEM_KD, SET_KD},
-                      {ITEM_MAX, SET_MAX},      {ITEM_MIN, SET_MIN}, {ITEM_CAL, SET_CAL},
-                      {ITEM_OFFSET, SET_OFFSET}};
     reset_realtime();
     seed(300, 350, 1);
 
-    /* Home: + (LEFT) raises, - (RIGHT) lowers, fast repeats step by 10. */
+    /* Home, plain profile: + (LEFT) raises, - (RIGHT) lowers, fast steps by 10. */
     screen = HOME;
     ui_input(BUTTON_EVENT_LEFT_RELEASE);
     assert(settings_get(SET_TARGET) == 301);
@@ -997,10 +1038,6 @@ static void test_ui(void) {
     assert(settings_get(SET_TARGET) == 300);
     ui_input(BUTTON_EVENT_RIGHT_REPEAT | BUTTON_EVENT_FAST);
     assert(settings_get(SET_TARGET) == 290);
-    ui_input(BUTTON_EVENT_LEFT_REPEAT | BUTTON_EVENT_FAST);
-    ui_input(BUTTON_EVENT_LEFT_REPEAT | BUTTON_EVENT_FAST);
-    ui_input(BUTTON_EVENT_LEFT_REPEAT | BUTTON_EVENT_FAST);
-    assert(settings_get(SET_TARGET) == 320);
     values[SET_MAX] = 315;
     values[SET_TARGET] = 310;
     ui_input(BUTTON_EVENT_LEFT_REPEAT | BUTTON_EVENT_FAST);
@@ -1011,112 +1048,277 @@ static void test_ui(void) {
     ui_input(BUTTON_EVENT_BOTH_TAP);
     assert(!realtime_enabled());
 
-    /* Holding both opens the menu; heating keeps its state. */
+    /* Home, reflow profile: +/- do nothing, both short start and stop it. */
+    values[SET_PROFILE] = 1;
+    memcpy(before, values, sizeof before);
+    ui_input(BUTTON_EVENT_LEFT_RELEASE | BUTTON_EVENT_RIGHT_REPEAT);
+    assert(!memcmp(before, values, sizeof before));
+    set_temperature(26);
+    ui_input(BUTTON_EVENT_BOTH_TAP);
+    assert(profile_running() && profile_number() == 1 && realtime_enabled());
+    ui_input(BUTTON_EVENT_BOTH_TAP);
+    assert(profile_stage() == PROFILE_IDLE && !realtime_enabled());
+    /* A finished profile starts again. */
+    profile_start(1, 26);
+    for (n = 0; n < 2000 && profile_stage() != PROFILE_DONE; ++n)
+        profile_tick(n < 1000 ? 230 : 30);
+    assert(profile_stage() == PROFILE_DONE);
+    ui_input(BUTTON_EVENT_BOTH_TAP);
+    assert(profile_stage() == PROFILE_PREHEAT && realtime_enabled());
+    /* Choosing another profile in the menu stops the running one. */
+    open_menu(LIST_PROFILE, 2);
+    ui_input(BUTTON_EVENT_BOTH_TAP);
+    assert(profile_stage() == PROFILE_IDLE && !realtime_enabled());
+    assert(settings_get(SET_PROFILE) == 2 && settings_dirty());
+    /* Re-choosing the active one changes nothing. */
+    profile_start(2, 26);
     realtime_enable(1);
+    ui_input(BUTTON_EVENT_BOTH_TAP);
+    assert(profile_running() && realtime_enabled());
+    profile_stop();
+    realtime_enable(0);
+    seed(300, 350, 1);
+
+    /* Holding both opens the main menu; heating keeps its state. */
+    screen = HOME;
+    realtime_enable(1);
+    list = LIST_P2;
     top = 5;
     ui_input(BUTTON_EVENT_BOTH_HOLD);
-    assert(screen == MENU && selection == ITEM_KP && top == 0 && realtime_enabled());
-    assert(!ui_home() && !ui_editing());
+    assert(screen == MENU && list == LIST_MAIN && selection == 0 && top == 0);
+    assert(realtime_enabled() && !ui_home() && !ui_editing());
 
     /* + moves down, - moves up, both wrap and keep the cursor visible. */
-    for (n = 0; n < ITEM_COUNT; ++n) {
+    for (n = 0; n < M_COUNT; ++n) {
         assert(selection == n && selection >= top && selection < top + ROWS);
         ui_input(n & 1 ? BUTTON_EVENT_LEFT_REPEAT : BUTTON_EVENT_LEFT_RELEASE);
     }
-    assert(selection == ITEM_KP && top == 0);
+    assert(selection == 0 && top == 0);
     ui_input(BUTTON_EVENT_RIGHT_RELEASE);
-    assert(selection == ITEM_EXIT && top == ITEM_COUNT - ROWS);
+    assert(selection == M_EXIT && top == M_COUNT - ROWS);
     ui_input(BUTTON_EVENT_RIGHT_REPEAT);
-    assert(selection == ITEM_MODE && top == ITEM_COUNT - ROWS);
+    assert(selection == M_MODE && top == M_COUNT - ROWS);
 
-    /* Each editable row edits exactly its own setting; both short confirms. */
-    for (n = 0; n < sizeof edit_cases / sizeof edit_cases[0]; ++n) {
-        seed(300, 350, 1);
-        screen = MENU;
-        select_item(edit_cases[n].item);
-        ui_input(BUTTON_EVENT_BOTH_TAP);
-        assert(screen == EDIT && ui_editing() && selection == edit_cases[n].item);
-        memcpy(before, values, sizeof before);
-        ui_input(BUTTON_EVENT_RIGHT_RELEASE);
-        for (item = 0; item < SET_COUNT; ++item)
-            assert(values[item] == before[item] - (item == (unsigned)edit_cases[n].field));
-        ui_input(BUTTON_EVENT_LEFT_REPEAT);
-        assert(!memcmp(before, values, sizeof before));
-        ui_input(BUTTON_EVENT_BOTH_TAP);
-        assert(screen == MENU && selection == edit_cases[n].item && !toast);
+    /* Submenus: in through Профіль and Параметри, back to the rows they came from. */
+    open_menu(LIST_MAIN, M_PROFILE);
+    ui_input(BUTTON_EVENT_BOTH_TAP);
+    assert(list == LIST_PROFILE && selection == 0);
+    select_item(4);
+    ui_input(BUTTON_EVENT_BOTH_TAP);
+    assert(list == LIST_P2 && selection == 0);
+    select_item(lists[LIST_P2].count - 1);
+    ui_input(BUTTON_EVENT_BOTH_TAP);
+    assert(list == LIST_PROFILE && selection == 4 && screen == MENU);
+    select_item(lists[LIST_PROFILE].count - 1);
+    ui_input(BUTTON_EVENT_BOTH_TAP);
+    assert(list == LIST_MAIN && selection == M_PROFILE && screen == MENU);
+    select_item(M_EXIT);
+    ui_input(BUTTON_EVENT_BOTH_TAP);
+    assert(ui_home() && realtime_enabled());
+    open_menu(LIST_P1, 3);
+    ui_input(BUTTON_EVENT_BOTH_HOLD);
+    assert(ui_home());
+    realtime_enable(0);
 
-        /* A changed value confirmed: kept, and the saved notice shows. */
-        ui_input(BUTTON_EVENT_BOTH_TAP);
-        ui_input(BUTTON_EVENT_RIGHT_RELEASE);
-        ui_input(BUTTON_EVENT_BOTH_TAP);
-        assert(screen == MENU && toast == 2);
-        assert(values[edit_cases[n].field] == before[edit_cases[n].field] - 1);
+    /* Every value row of every list edits exactly its own setting; both short
+     * confirms, both held restores. */
+    for (l = 0; l < LIST_COUNT; ++l)
+        for (k = 0; k < lists[l].count; ++k) {
+            const __code MenuItem *row = &lists[l].items[k];
+            uint8_t field_id = row->arg;
+            if (row->kind != K_VALUE)
+                continue;
+            seed(300, 350, 1);
+            open_menu(l, k);
+            ui_input(BUTTON_EVENT_BOTH_TAP);
+            assert(screen == EDIT && ui_editing() && current_item() == row);
+            memcpy(before, values, sizeof before);
+            ui_input(BUTTON_EVENT_RIGHT_RELEASE);
+            if (before[field_id] == descriptors[field_id].min) {
+                ui_input(BUTTON_EVENT_LEFT_RELEASE); /* from the bottom: one up */
+                before[field_id] += 2;
+            }
+            for (item = 0; item < SET_COUNT; ++item)
+                assert(values[item] == before[item] - (item == field_id));
+            ui_input(BUTTON_EVENT_LEFT_REPEAT);
+            assert(!memcmp(before, values, sizeof before));
+            ui_input(BUTTON_EVENT_BOTH_TAP);
+            assert(screen == MENU && list == l && selection == k);
+            assert(toast == (before[field_id] != edit_backup ? 2 : 0));
+            toast = 0;
 
-        /* A changed value cancelled: restored. */
-        ui_input(BUTTON_EVENT_BOTH_TAP);
-        assert(screen == EDIT && edit_backup == before[edit_cases[n].field] - 1 && !toast);
-        ui_input(BUTTON_EVENT_LEFT_REPEAT | BUTTON_EVENT_FAST);
-        assert(values[edit_cases[n].field] != edit_backup);
-        ui_input(BUTTON_EVENT_BOTH_HOLD);
-        assert(screen == MENU && values[edit_cases[n].field] == before[edit_cases[n].field] - 1);
-    }
+            /* A changed value confirmed: kept, and the saved notice shows. */
+            ui_input(BUTTON_EVENT_BOTH_TAP);
+            ui_input(BUTTON_EVENT_RIGHT_RELEASE);
+            ui_input(BUTTON_EVENT_BOTH_TAP);
+            assert(screen == MENU && toast == 2);
+            assert(values[field_id] == before[field_id] - 1);
 
-    /* Display toggles in place; Exit and a long press return home. */
+            /* A changed value cancelled: restored. */
+            ui_input(BUTTON_EVENT_BOTH_TAP);
+            assert(screen == EDIT && edit_backup == before[field_id] - 1 && !toast);
+            ui_input(BUTTON_EVENT_LEFT_REPEAT | BUTTON_EVENT_FAST);
+            assert(values[field_id] != edit_backup);
+            ui_input(BUTTON_EVENT_BOTH_HOLD);
+            assert(screen == MENU && values[field_id] == before[field_id] - 1);
+            toast = 0;
+        }
+
+    /* Display toggles in place. */
     seed(300, 350, 1);
-    screen = MENU;
-    select_item(ITEM_MODE);
+    open_menu(LIST_MAIN, M_MODE);
     ui_input(BUTTON_EVENT_BOTH_TAP);
     assert(screen == MENU && settings_get(SET_MODE) == 1);
     ui_input(BUTTON_EVENT_BOTH_TAP);
     assert(screen == MENU && settings_get(SET_MODE) == 0);
-    select_item(ITEM_EXIT);
-    realtime_enable(1);
-    memcpy(before, values, sizeof before);
-    ui_input(BUTTON_EVENT_BOTH_TAP);
-    assert(ui_home() && realtime_enabled() && !memcmp(before, values, sizeof before));
-    ui_input(BUTTON_EVENT_BOTH_HOLD);
-    ui_input(BUTTON_EVENT_BOTH_HOLD);
-    assert(ui_home() && realtime_enabled());
-    realtime_enable(0);
 
-    /* An out-of-range cursor never edits or opens anything. */
+    /* An out-of-range cursor or list never edits or opens anything. */
     seed(300, 350, 1);
     memcpy(before, values, sizeof before);
-    for (n = ITEM_COUNT; n <= UINT8_MAX; ++n) {
+    for (n = M_COUNT; n <= UINT8_MAX; ++n) {
+        list = LIST_MAIN;
         screen = EDIT;
         selection = n;
         ui_input(BUTTON_EVENT_LEFT_RELEASE);
         assert(!memcmp(before, values, sizeof before) && screen == MENU);
         selection = n;
         ui_input(BUTTON_EVENT_BOTH_TAP);
-        assert(screen == MENU && selection == n);
+        assert(screen == MENU && selection == n && list == LIST_MAIN);
         screen = EDIT;
         ui_render(0);
         assert(screen == EDIT);
     }
+    list = LIST_COUNT;
+    screen = MENU;
+    ui_render(0);
+    ui_input(BUTTON_EVENT_BOTH_TAP);
+    assert(ui_home());
 
     /* Random gestures keep the state machine and settings within range. */
     seed(300, 350, 1);
     screen = HOME;
-    selection = top = 0;
-    for (n = 0; n < 40000; ++n) {
+    list = selection = top = 0;
+    for (n = 0; n < 60000; ++n) {
         static const uint8_t gestures[] = {
             BUTTON_EVENT_LEFT_RELEASE, BUTTON_EVENT_RIGHT_RELEASE,
             BUTTON_EVENT_BOTH_TAP,     BUTTON_EVENT_BOTH_HOLD,
             BUTTON_EVENT_LEFT_REPEAT,  BUTTON_EVENT_RIGHT_REPEAT | BUTTON_EVENT_FAST,
-            BUTTON_EVENT_ALL_RELEASED};
-        ui_input(gestures[(n * 17u + n / 7) % 7]);
-        assert(screen <= EDIT && selection < ITEM_COUNT);
+            BUTTON_EVENT_ALL_RELEASED, BUTTON_EVENT_LEFT_RELEASE,
+            BUTTON_EVENT_BOTH_TAP};
+        ui_input(gestures[(n * 17u + n / 7 + n / 131) % 9]);
+        assert(screen <= EDIT && list < LIST_COUNT && selection < lists[list].count);
         assert(selection >= top && selection < top + ROWS);
         for (item = 0; item < SET_COUNT; ++item)
             assert(values[item] >= descriptors[item].min && values[item] <= descriptors[item].max);
+        if (profile_running())
+            profile_tick(100);
         if (n % 97 == 0)
             ui_render(n & 1);
     }
+    profile_stop();
     screen = HOME;
+    list = selection = top = 0;
     toast = 0;
     realtime_enable(0);
     reset_realtime();
+}
+
+static void test_profile(void) {
+    unsigned n;
+    seed(250, 350, 0);
+    profile_stop();
+    /* Only profiles 1..PROFILE_COUNT start. */
+    profile_start(0, 25);
+    assert(profile_stage() == PROFILE_IDLE && !profile_running() && !profile_heating());
+    profile_start(PROFILE_COUNT + 1, 25);
+    assert(profile_stage() == PROFILE_IDLE);
+
+    /* Profile 1 defaults: 150 C over 75 s, 165 C over 60 s, 215 C for 20 s. */
+    profile_start(1, 25);
+    assert(profile_stage() == PROFILE_PREHEAT && profile_running() && profile_heating());
+    assert(profile_number() == 1 && profile_target() == 25 && profile_seconds() == 0);
+    profile_tick(25);
+    assert(profile_target() == 25 + 125 / 75 && profile_seconds() == 1);
+    for (n = 2; n < 75; ++n)
+        profile_tick(25 + n);
+    assert(profile_target() == 25 + 125 * 74 / 75 && profile_stage() == PROFILE_PREHEAT);
+    /* At the end of the ramp it waits for the plate (within 5 C). */
+    profile_tick(140);
+    assert(profile_target() == 150 && profile_stage() == PROFILE_PREHEAT);
+    profile_tick(145);
+    assert(profile_stage() == PROFILE_SOAK);
+    profile_tick(150);
+    assert(profile_target() == 150 + 15 * 1 / 60);
+    for (n = 2; n < 60; ++n)
+        profile_tick(155);
+    assert(profile_stage() == PROFILE_SOAK);
+    profile_tick(160);
+    assert(profile_stage() == PROFILE_REFLOW);
+    profile_tick(170);
+    assert(profile_target() == 215 && profile_stage() == PROFILE_REFLOW);
+    profile_tick(212); /* within PROFILE_PEAK_BAND */
+    assert(profile_stage() == PROFILE_PEAK && !profile_peak_missed());
+    for (n = 0; n < 19; ++n)
+        profile_tick(215);
+    assert(profile_stage() == PROFILE_PEAK && profile_heating());
+    profile_tick(215);
+    assert(profile_stage() == PROFILE_COOL && profile_running() && !profile_heating());
+    profile_tick(120);
+    assert(profile_stage() == PROFILE_COOL && profile_target() == 0);
+    profile_tick(49);
+    assert(profile_stage() == PROFILE_DONE && !profile_running() && !profile_heating());
+    n = profile_seconds();
+    profile_tick(30);
+    assert(profile_stage() == PROFILE_DONE && profile_seconds() == n);
+
+    /* A plate that cannot reach preheat or peak moves on after the wait limit. */
+    profile_start(2, 25);
+    for (n = 0; n < 60 + PROFILE_WAIT_LIMIT - 1; ++n)
+        profile_tick(50);
+    assert(profile_stage() == PROFILE_PREHEAT);
+    profile_tick(50);
+    assert(profile_stage() == PROFILE_SOAK);
+    for (n = 0; n < 75; ++n)
+        profile_tick(120);
+    assert(profile_stage() == PROFILE_REFLOW);
+    for (n = 0; n < PROFILE_WAIT_LIMIT - 1; ++n)
+        profile_tick(160);
+    assert(profile_stage() == PROFILE_REFLOW && !profile_peak_missed());
+    profile_tick(160);
+    assert(profile_stage() == PROFILE_PEAK && profile_peak_missed());
+    for (n = 0; n < 10; ++n)
+        profile_tick(165);
+    assert(profile_stage() == PROFILE_COOL);
+
+    /* Starting above the preheat temperature holds it instead of ramping down. */
+    profile_start(1, 200);
+    profile_tick(200);
+    assert(profile_target() == 150);
+    /* Targets never exceed the configured maximum. */
+    values[SET_MAX] = 200;
+    values[SET_P1_PEAK_T] = 260;
+    profile_start(1, 25);
+    for (n = 0; n < 1000 && profile_stage() != PROFILE_REFLOW; ++n)
+        profile_tick(165);
+    profile_tick(165);
+    assert(profile_stage() == PROFILE_REFLOW && profile_target() == 200);
+    /* Zero-length stages pass straight through. */
+    seed(250, 350, 0);
+    values[SET_P1_SOAK_S] = 0;
+    values[SET_P1_PEAK_S] = 0;
+    profile_start(1, 150);
+    for (n = 0; n < 75; ++n)
+        profile_tick(150);
+    assert(profile_stage() == PROFILE_SOAK);
+    profile_tick(160);
+    assert(profile_stage() == PROFILE_REFLOW);
+    profile_tick(215);
+    assert(profile_stage() == PROFILE_PEAK);
+    profile_tick(215);
+    assert(profile_stage() == PROFILE_COOL);
+    profile_stop();
+    assert(profile_stage() == PROFILE_IDLE);
+    seed(250, 350, 0);
 }
 
 static void test_release_persistence(void) {
@@ -1173,7 +1375,7 @@ static void test_release_persistence(void) {
 
     /* An open edit is not committed on release; confirming it is. */
     screen = MENU;
-    select_item(ITEM_KI);
+    open_list(LIST_MAIN, M_KI);
     buttons_tick(1);
     buttons_tick(3);
     buttons_tick(0);
@@ -1230,7 +1432,7 @@ static void test_release_persistence(void) {
     /* A settings-to-home transition forwards its release, not a second take. */
     settings_edit(SET_MODE, 1);
     screen = MENU;
-    select_item(ITEM_EXIT);
+    open_list(LIST_MAIN, M_EXIT);
     buttons_tick(1);
     buttons_tick(3);
     buttons_tick(0);
@@ -1313,6 +1515,48 @@ static void test_runaway(void) {
     realtime_enable(0);
 }
 
+/* A whole reflow run through the real loop with a plate that follows the
+ * target: heating until the peak hold ends, heater off while cooling, done. */
+static void test_profile_loop(void) {
+    unsigned n, heated = 0, cooled = 0;
+    uint16_t plate = 25;
+    reset_realtime();
+    seed(300, 350, 1);
+    pid_reset();
+    protect_reset();
+    primed = 0;
+    values[SET_PROFILE] = 1;
+    screen = HOME;
+    adc_temperature = adc_for_temperature(plate);
+    run_second();
+    ui_input(BUTTON_EVENT_BOTH_TAP);
+    assert(profile_heating() && realtime_enabled());
+    for (n = 0; n < 1200 && profile_stage() != PROFILE_DONE; ++n) {
+        if (profile_heating()) {
+            plate = profile_target() > 25 ? profile_target() : 25;
+            ++heated;
+            assert(realtime_enabled());
+        } else {
+            plate = plate > 3 ? plate - 3 : 0;
+            ++cooled;
+        }
+        adc_temperature = adc_for_temperature(plate < 1 ? 1 : plate);
+        run_second();
+        assert(!fault);
+        if (profile_stage() == PROFILE_COOL)
+            assert(!realtime_enabled() && !heat);
+    }
+    assert(profile_stage() == PROFILE_DONE && !realtime_enabled());
+    /* 75 + 60 s ramps, the peak reached at once and held 20 s. */
+    assert(heated >= 75 + 60 + 20 && heated < 75 + 60 + 20 + 10);
+    assert(cooled > 40);
+    profile_stop();
+    values[SET_PROFILE] = 0;
+    reset_realtime();
+    primed = 0;
+    adc_temperature = 1000;
+}
+
 static void test_pipeline(void) {
     reset_realtime();
     seed(300, 350, 1);
@@ -1342,9 +1586,12 @@ int main(void) {
     test_measurements();
     test_rendering();
     test_ui();
+    test_profile();
     test_release_persistence();
     test_runaway();
+    test_profile_loop();
     test_pipeline();
-    puts("Application tests passed: settings, PID, buttons, protection, realtime, measurements, UI");
+    puts("Application tests passed: settings, PID, buttons, protection, profiles, realtime, "
+         "measurements, UI");
     return 0;
 }

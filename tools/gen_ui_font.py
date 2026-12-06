@@ -24,7 +24,7 @@ ROOT = os.path.dirname(HERE)
 
 BIG_W, BIG_H = 13, 21
 
-FIXED = "0123456789 .%°-+:…C"
+FIXED = "0123456789 .%°-+:…Cс"
 
 # (name, font, text): font "t" = 6x10 text, "s" = 5x8 small.
 STRINGS = [
@@ -44,6 +44,24 @@ STRINGS = [
     ("TXT_HEAT", "t", "НАГРІВ"),
     ("TXT_HOLD", "t", "ТРИМАЄ"),
     ("TXT_SAVED", "t", "Збережено"),
+    ("TXT_PROFILE", "t", "Профіль"),
+    ("TXT_P_NORMAL", "t", "Звичайний"),
+    ("TXT_P_PB", "t", "Sn63Pb37"),
+    ("TXT_P_BI", "t", "Sn42Bi58"),
+    ("TXT_PARAMS", "t", "Параметри"),
+    ("TXT_BACK", "t", "Назад"),
+    ("TXT_PRE_T", "t", "Прогрів до"),
+    ("TXT_PRE_S", "t", "Час прогріву"),
+    ("TXT_SOAK_T", "t", "Витримка до"),
+    ("TXT_SOAK_S", "t", "Час витримки"),
+    ("TXT_PEAK_T", "t", "Пік"),
+    ("TXT_PEAK_S", "t", "Час піку"),
+    ("TXT_ST_PRE", "t", "ПРОГРІВ"),
+    ("TXT_ST_SOAK", "t", "ВИТРИМКА"),
+    ("TXT_ST_REFLOW", "t", "ОПЛАВЛ."),
+    ("TXT_ST_PEAK", "t", "ПІК"),
+    ("TXT_ST_COOL", "t", "ОХОЛОД."),
+    ("TXT_ST_DONE", "t", "ГОТОВО"),
     ("TXT_FAULT_SENSOR", "t", "ПОМИЛКА ДАТЧИКА"),
     ("TXT_FAULT_HEAT", "t", "ПОМИЛКА НАГРІВУ"),
     ("TXT_S_TARGET", "s", "Ціль:"),
@@ -169,6 +187,50 @@ ICONS = {
 .#.......#.
 .#...#...#.
 ###########
+""",
+    # 9x9 circled profile numbers
+    "circle0": """
+..#####..
+.#.....#.
+#..###..#
+#..#.#..#
+#..#.#..#
+#..#.#..#
+#..###..#
+.#.....#.
+..#####..
+""",
+    "circle1": """
+..#####..
+.#.....#.
+#...#...#
+#..##...#
+#...#...#
+#...#...#
+#..###..#
+.#.....#.
+..#####..
+""",
+    "circle2": """
+..#####..
+.#.....#.
+#..##...#
+#....#..#
+#...#...#
+#..#....#
+#..###..#
+.#.....#.
+..#####..
+""",
+    # 7x7 check mark
+    "check": """
+......#
+.....##
+#...##.
+##.##..
+.###...
+..#....
+.......
 """,
     # 22x18 sensor probe with a cross
     "probe": """
@@ -318,7 +380,7 @@ def main():
          "#define UI_BIG_W %d" % BIG_W, "#define UI_BIG_H %d" % BIG_H]
     for name, ch in (("SPACE", " "), ("DOT", "."), ("PERCENT", "%"), ("DEGREE", "°"),
                      ("MINUS", "-"), ("PLUS", "+"), ("COLON", ":"), ("ELLIPSIS", "…"),
-                     ("C", "C")):
+                     ("C", "C"), ("SECONDS", "с")):
         o.append("#define UI_G_%s %d" % (name, index["t"][ch]))
     o.append("/* Fixed glyphs share indices in both fonts. */")
     o.append("")

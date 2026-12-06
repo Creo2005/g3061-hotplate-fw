@@ -33,7 +33,7 @@ void i2c_clock_ack(void) {}
 #pragma GCC diagnostic pop
 
 /* Settings from the real module, EEPROM simulated as erased. */
-static uint8_t eeprom[0x800];
+static uint8_t eeprom[0xa00];
 void EEPROM_read_n(uint16_t a, uint8_t *b, uint16_t n) {
     memcpy(b, eeprom + a, n);
 }
@@ -62,6 +62,7 @@ void realtime_enable(uint8_t v) {
 uint16_t realtime_duty(void) {
     return duty;
 }
+#include "../src/profile.c"
 #include "../src/ui.c"
 
 static void save(const char *name) {
@@ -90,6 +91,12 @@ static void frame(const char *name) {
     save(name);
 }
 
+static void run_profile_until(uint8_t stage, uint16_t temp) {
+    unsigned n;
+    for (n = 0; n < 2000 && profile_stage() != stage; ++n)
+        profile_tick(temp);
+}
+
 int main(void) {
     unsigned n;
     memset(eeprom, 0xff, sizeof eeprom);
@@ -106,10 +113,9 @@ int main(void) {
     enabled = 0;
     temperature = 24;
     duty = 0;
-    frame("03_home_off");
     centivolts = 520;
     ui_render(1);
-    frame("04_home_low_supply");
+    frame("03_home_low_supply");
     centivolts = 2004;
 
     enabled = 1;
@@ -119,41 +125,61 @@ int main(void) {
         ui_render(1);
     }
     duty = 310;
-    frame("05_home_graph");
+    frame("04_home_graph");
     values[SET_MODE] = 0;
 
     ui_input(BUTTON_EVENT_BOTH_HOLD);
-    frame("06_menu_top");
+    frame("05_menu_top");
     ui_input(BUTTON_EVENT_BOTH_TAP);
-    frame("07_edit_kp");
+    ui_input(BUTTON_EVENT_LEFT_RELEASE);
+    ui_input(BUTTON_EVENT_BOTH_TAP);
+    frame("06_profiles");
+    ui_input(BUTTON_EVENT_LEFT_RELEASE);
+    ui_input(BUTTON_EVENT_LEFT_RELEASE);
+    frame("07_profiles_params");
+    ui_input(BUTTON_EVENT_BOTH_TAP);
+    ui_input(BUTTON_EVENT_LEFT_RELEASE);
+    ui_input(BUTTON_EVENT_LEFT_RELEASE);
+    ui_input(BUTTON_EVENT_LEFT_RELEASE);
+    frame("08_params_1");
+    ui_input(BUTTON_EVENT_BOTH_TAP);
+    frame("09_edit_soak_time");
     ui_input(BUTTON_EVENT_BOTH_HOLD);
-    for (n = 0; n < 5; ++n)
-        ui_input(BUTTON_EVENT_LEFT_RELEASE);
-    frame("08_menu_calibration");
-    ui_input(BUTTON_EVENT_BOTH_TAP);
-    for (n = 0; n < 136; ++n)
-        ui_input(BUTTON_EVENT_RIGHT_RELEASE);
-    frame("09_edit_calibration");
-    ui_input(BUTTON_EVENT_BOTH_TAP);
-    ui_render(0);
-    save("10_menu_saved");
-    ui_input(BUTTON_EVENT_LEFT_RELEASE);
-    ui_input(BUTTON_EVENT_BOTH_TAP);
-    for (n = 0; n < 5; ++n)
-        ui_input(BUTTON_EVENT_RIGHT_RELEASE);
-    frame("11_edit_offset");
-    ui_input(BUTTON_EVENT_BOTH_HOLD);
-    ui_input(BUTTON_EVENT_LEFT_RELEASE);
-    ui_input(BUTTON_EVENT_LEFT_RELEASE);
-    for (n = 0; n < 4; ++n)
-        ui_render(1);
-    frame("12_menu_end");
     ui_input(BUTTON_EVENT_BOTH_HOLD);
 
+    enabled = 1;
+    temperature = 96;
+    duty = 900;
+    profile_start(1, 24);
+    for (n = 0; n < 50; ++n)
+        profile_tick(24 + n * 2);
+    frame("10_profile_preheat");
+    run_profile_until(PROFILE_SOAK, 150);
+    for (n = 0; n < 30; ++n)
+        profile_tick(157);
+    temperature = 157;
+    duty = 420;
+    frame("11_profile_soak");
+    run_profile_until(PROFILE_PEAK, 213);
+    temperature = 214;
+    duty = 1000;
+    frame("12_profile_peak");
+    run_profile_until(PROFILE_COOL, 214);
+    enabled = 0;
+    temperature = 162;
+    duty = 0;
+    frame("13_profile_cool");
+    run_profile_until(PROFILE_DONE, 45);
+    temperature = 45;
+    frame("14_profile_done");
+    profile_stop();
+    values[SET_PROFILE] = 2;
+    temperature = 23;
+    frame("15_profile2_ready");
+    values[SET_PROFILE] = 0;
+
     ui_fault(REALTIME_FAULT_SENSOR);
-    save("13_fault_sensor");
-    ui_fault(REALTIME_FAULT_HEATING);
-    save("14_fault_heating");
+    save("16_fault_sensor");
     puts("preview frames written to build/preview");
     return 0;
 }

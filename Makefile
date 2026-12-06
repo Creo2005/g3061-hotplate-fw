@@ -41,7 +41,7 @@ CFLAGS  := $(MCU_FLAGS) --fsigned-char --opt-code-speed -Isrc \
            -I$(HAL_DIR)/include $(HAL_FLAGS)
 LFLAGS  := $(MCU_FLAGS) --out-fmt-ihx
 
-APP_SRCS := settings.c measurements.c pid.c buttons.c realtime.c protect.c ui.c
+APP_SRCS := settings.c measurements.c pid.c buttons.c realtime.c protect.c profile.c ui.c
 SRCS := main.c $(APP_SRCS) ADC.c temperature.c oled.c soft_i2c.c EEPROM.c timer0.c
 # SDCC 4.6.0 runtime source, with DUAL_DPTR=1 for the STC8H's DPS selector.
 RELS := $(SRCS:%.c=$(BUILD)/%.rel) $(BUILD)/fw_sys.rel $(BUILD)/fw_adc.rel $(BUILD)/crtxinit.rel
@@ -132,7 +132,7 @@ $(BUILD)/hal_test: tests/hal_test.c $(SRC_DIR)/ADC.c $(HAL_DIR)/src/fw_adc.c $(S
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Wno-parentheses \
 		-I$(HAL_DIR)/include $< -o $@
 
-preview: tests/ui_preview.c $(SRC_DIR)/ui.c $(SRC_DIR)/ui_font.h $(SRC_DIR)/oled.c $(SRC_DIR)/settings.c | $(BUILD)
+preview: tests/ui_preview.c $(SRC_DIR)/profile.c $(SRC_DIR)/ui.c $(SRC_DIR)/ui_font.h $(SRC_DIR)/oled.c $(SRC_DIR)/settings.c | $(BUILD)
 	mkdir -p $(BUILD)/preview
 	$(HOST_CC) $(HOST_FLAGS) -I$(HAL_DIR)/include tests/ui_preview.c -o $(BUILD)/ui_preview
 	"$(BUILD)/ui_preview"

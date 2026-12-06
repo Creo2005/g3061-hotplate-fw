@@ -12,6 +12,19 @@ typedef enum {
     SET_MODE,
     SET_CAL,
     SET_OFFSET,
+    SET_PROFILE,
+    SET_P1_PRE_T,
+    SET_P1_PRE_S,
+    SET_P1_SOAK_T,
+    SET_P1_SOAK_S,
+    SET_P1_PEAK_T,
+    SET_P1_PEAK_S,
+    SET_P2_PRE_T,
+    SET_P2_PRE_S,
+    SET_P2_SOAK_T,
+    SET_P2_SOAK_S,
+    SET_P2_PEAK_T,
+    SET_P2_PEAK_S,
     SET_COUNT
 } Setting;
 void settings_load(void);

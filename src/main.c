@@ -10,6 +10,7 @@
 #include "realtime.h"
 #include "ui.h"
 #include "protect.h"
+#include "profile.h"
 
 INTERRUPT(timer0, EXTI_VectTimer0) {
     realtime_tick();
@@ -18,13 +19,20 @@ INTERRUPT(timer0, EXTI_VectTimer0) {
 
 static void update_controller(uint8_t events) {
     int16_t error;
-    uint16_t duty;
+    uint16_t duty, target;
+    /* A running reflow profile moves the target and ends the heating. */
+    if ((events & REALTIME_PID) && profile_running()) {
+        profile_tick(measurements_temperature());
+        if (!profile_heating() && realtime_enabled())
+            realtime_enable(0);
+    }
     if (realtime_enabled() && ((events & REALTIME_PID) || realtime_needs_reset())) {
         if (realtime_needs_reset()) {
             pid_reset();
             protect_reset();
         }
-        error = (int16_t)settings_get(SET_TARGET) - (int16_t)measurements_temperature();
+        target = profile_heating() ? profile_target() : settings_get(SET_TARGET);
+        error = (int16_t)target - (int16_t)measurements_temperature();
         duty = pid_step(error, settings_get(SET_KP), settings_get(SET_KI), settings_get(SET_KD));
         realtime_publish(duty);
         if ((events & REALTIME_PID) &&
