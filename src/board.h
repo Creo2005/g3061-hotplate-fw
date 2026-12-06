@@ -19,6 +19,9 @@
 #define SOFT_I2C_SDA_PIN GPIO_Pin_6
 #define OLED_RES_PIN GPIO_Pin_3
 
+/* Byte of internal RAM, e.g. the factory BGV copy kept by bgv_crtclear. */
+#define IDATA_BYTE(address) (*((const volatile __idata uint8_t *)(address)))
+
 #define vol_channel 0
 #define tem_channel 1
 #define vcc_channel 15
