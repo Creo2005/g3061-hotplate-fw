@@ -6,6 +6,12 @@
 #include <string.h>
 
 static __xdata uint8_t oled_buffer[OLED_WIDTH * OLED_PAGES];
+/* What the panel currently shows, so only changed columns are sent. */
+static __xdata uint8_t oled_shadow[OLED_WIDTH * OLED_PAGES];
+/* Frames until the next full refresh; 0 sends the whole frame. A periodic
+ * full frame repairs the panel if noise ever corrupted its RAM. */
+static uint8_t oled_refresh;
+#define OLED_FULL_REFRESH_FRAMES 64
 
 #ifdef OLED_ENABLE_LEGACY_API
 /* State used only by the optional legacy buffered text/byte helpers. */
@@ -144,6 +150,7 @@ void OLED_Init(void) {
     i2c_init();
     OLED_RES_Set();
     GPIO_P2_SetMode(OLED_RES_PIN, GPIO_Mode_Output_PP);
+    oled_refresh = 0; /* the panel RAM is unknown after reset */
     OLED_RES_Clr();
     delay_ms(200);
     OLED_RES_Set();
@@ -289,22 +296,37 @@ void OLED_FillRect(uint8_t x0, uint8_t y0, uint8_t w, uint8_t h, uint8_t color) 
 }
 
 void OLED_display(void) {
-    uint8_t page, column;
-    const __xdata uint8_t *data = oled_buffer;
+    uint8_t page, first, last, column, full = !oled_refresh;
+    uint16_t base;
+    oled_refresh = full ? OLED_FULL_REFRESH_FRAMES : oled_refresh - 1;
     for (page = 0; page < OLED_PAGES; ++page) {
+        base = (uint16_t)page * OLED_WIDTH;
+        first = 0;
+        last = OLED_WIDTH - 1;
+        if (!full) {
+            while (first < OLED_WIDTH && oled_buffer[base + first] == oled_shadow[base + first])
+                ++first;
+            if (first == OLED_WIDTH)
+                continue;
+            while (oled_buffer[base + last] == oled_shadow[base + last])
+                --last;
+        }
         oled_begin(0x00);
         i2c_write_byte(0xb0 | page);
         i2c_clock_ack();
-        i2c_write_byte(0x00);
+        i2c_write_byte(first & 0x0f);
         i2c_clock_ack();
-        i2c_write_byte(0x10);
+        i2c_write_byte(0x10 | (first >> 4));
         i2c_clock_ack();
         i2c_stop();
 
         oled_begin(0x40);
-        for (column = 0; column < OLED_WIDTH; ++column) {
-            i2c_write_byte(*data++);
+        for (column = first;; ++column) {
+            oled_shadow[base + column] = oled_buffer[base + column];
+            i2c_write_byte(oled_buffer[base + column]);
             i2c_clock_ack();
+            if (column == last)
+                break;
         }
         i2c_stop();
     }

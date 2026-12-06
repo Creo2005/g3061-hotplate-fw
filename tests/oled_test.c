@@ -32,21 +32,101 @@ void SYS_Delay(uint16_t t) {
 #pragma GCC diagnostic pop
 #include "../src/ui_font.h"
 
+/* SSD1306 model for OLED_display(): page addressing, Co=0 control bytes.
+ * Any I2C use outside a display test is a failure. */
+static uint8_t i2c_allowed, panel[OLED_PAGES][OLED_WIDTH];
+static unsigned i2c_bytes, panel_page, panel_column, frame_bytes;
+static int byte_in_frame, data_mode;
 void i2c_init(void) {
     assert(0);
 }
 void i2c_start(void) {
-    assert(0);
+    assert(i2c_allowed);
+    byte_in_frame = 0;
 }
 void i2c_stop(void) {
-    assert(0);
+    assert(i2c_allowed);
 }
 void i2c_write_byte(uint8_t dat) {
-    (void)dat;
-    assert(0);
+    assert(i2c_allowed);
+    ++i2c_bytes;
+    if (byte_in_frame == 0) {
+        assert(dat == 0x78);
+    } else if (byte_in_frame == 1) {
+        assert(dat == 0x00 || dat == 0x40);
+        data_mode = dat == 0x40;
+    } else if (data_mode) {
+        assert(panel_column < OLED_WIDTH);
+        panel[panel_page][panel_column++] = dat;
+        ++frame_bytes;
+    } else if ((dat & 0xf8) == 0xb0) {
+        panel_page = dat & 7;
+        assert(panel_page < OLED_PAGES);
+    } else if (dat < 0x10) {
+        panel_column = (panel_column & 0xf0) | dat;
+    } else if (dat < 0x20) {
+        panel_column = (panel_column & 0x0f) | (dat & 0x0f) << 4;
+    } else {
+        assert(0);
+    }
+    ++byte_in_frame;
 }
 void i2c_clock_ack(void) {
-    assert(0);
+    assert(i2c_allowed);
+}
+
+/* Partial updates must always leave the panel equal to the buffer. */
+static unsigned send_frame(void) {
+    frame_bytes = 0;
+    i2c_allowed = 1;
+    OLED_display();
+    i2c_allowed = 0;
+    assert(!memcmp(panel, oled_buffer, sizeof panel));
+    return frame_bytes;
+}
+
+static void test_partial_display(void) {
+    unsigned n, k, sent, full_frames = 0;
+    uint32_t random = 99;
+    memset(panel, 0x5a, sizeof panel); /* unknown RAM after reset */
+    oled_refresh = 0;
+    memset(oled_buffer, 0, sizeof oled_buffer);
+    assert(send_frame() == sizeof oled_buffer); /* first frame is full */
+    assert(send_frame() == 0);                  /* nothing changed */
+    oled_buffer[2 * OLED_WIDTH + 40] = 0x81;
+    assert(send_frame() == 1);
+    oled_buffer[0] = 1;
+    oled_buffer[OLED_WIDTH - 1] = 1;
+    assert(send_frame() == OLED_WIDTH); /* first to last changed column */
+    oled_buffer[3 * OLED_WIDTH + 10] = 7;
+    oled_buffer[3 * OLED_WIDTH + 12] = 7;
+    oled_buffer[1 * OLED_WIDTH + 127] = 9;
+    assert(send_frame() == 3 + 1);
+    /* Random edits, including corruption of the panel RAM, which the
+     * periodic full frame repairs within OLED_FULL_REFRESH_FRAMES frames. */
+    for (n = 0; n < 2000; ++n) {
+        for (k = random % 6; k; --k) {
+            random = random * 1664525u + 1013904223u;
+            oled_buffer[random % sizeof oled_buffer] = (uint8_t)(random >> 24);
+        }
+        random = random * 1664525u + 1013904223u;
+        frame_bytes = 0;
+        i2c_allowed = 1;
+        OLED_display();
+        i2c_allowed = 0;
+        sent = frame_bytes;
+        if (sent == sizeof oled_buffer)
+            ++full_frames;
+        assert(!memcmp(panel, oled_buffer, sizeof panel));
+    }
+    assert(full_frames >= 2000 / (OLED_FULL_REFRESH_FRAMES + 1));
+    panel[1][5] ^= 0xff; /* corrupted behind the driver's back */
+    for (n = 0; n <= OLED_FULL_REFRESH_FRAMES; ++n) {
+        i2c_allowed = 1;
+        OLED_display();
+        i2c_allowed = 0;
+    }
+    assert(!memcmp(panel, oled_buffer, sizeof panel));
 }
 
 static unsigned buffer_pixel(unsigned x, unsigned y) {
@@ -155,7 +235,8 @@ int main(void) {
         check_bitmap(120, 20, UI_BIG_W, UI_BIG_H, ui_big_digits[n]); // Clipped both ways.
     }
     test_fill_rect();
+    test_partial_display();
     test_macro_arguments();
-    puts("OLED tests passed: bitmaps, UI glyphs, filled rectangles");
+    puts("OLED tests passed: bitmaps, UI glyphs, filled rectangles, partial display");
     return 0;
 }
