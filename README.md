@@ -32,6 +32,25 @@ This firmware targets a standard IEC 60751 PT100 sensor connected to ground.
 [!] There are variants of this hotplate with PT1000. 
 You will need to ajust values if your sensor is different
 
+## Checked boards
+
+### Purple PCB, PD65W (Creo2005)
+
+Three-board stack, steel top plate with countersunk screws, white printed case.
+The control board matches the photo above part for part.
+
+| Item | Found |
+| --- | --- |
+| MCU | STC8H3K64S2, TSSOP20 (date code 2247) |
+| PD sink | CH224K (20 V max) |
+| Heater MOSFET | NCE6050KA |
+| 3.3 V regulator | SOT-23-5 marked `1V7GM` |
+| Sensor input | 500 ohm pull-up, same as the reference board |
+| Sensor | PT100: 89.7 ohm measured in circuit at room temperature, about 109 ohm after removing the parallel 500 ohm |
+| UART pads | RXD, TXD, GND, +3.3V, labelled, below the MCU |
+
+![Purple board MCU and UART pads](docs/purple-rev-mcu.jpg)
+
 ## Requirements
 
 - SDCC 4.6.0+
