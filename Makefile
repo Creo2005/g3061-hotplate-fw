@@ -115,7 +115,7 @@ test: $(BUILD)/hal_test $(BUILD)/application_test $(BUILD)/oled_test
 	"$(BUILD)/oled_test"
 
 $(BUILD)/oled_test: $(OLED_TEST_DEPS) | $(BUILD)
-	$(HOST_CC) $(HOST_FLAGS) $< -lm -o $@
+	$(HOST_CC) $(HOST_FLAGS) -I$(HAL_DIR)/include $< -lm -o $@
 
 $(BUILD)/application_test: $(APP_TEST_DEPS) | $(BUILD)
 	$(HOST_CC) $(HOST_FLAGS) -I$(HAL_DIR)/include $< -lm -o $@
@@ -125,7 +125,7 @@ test-sanitize: $(APP_TEST_DEPS) $(OLED_TEST_DEPS) tests/hal_test.c | $(BUILD)
 	"$(BUILD)/application_test_sanitize"
 	$(HOST_CC) $(HOST_FLAGS) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -I$(HAL_DIR)/include tests/hal_test.c -o $(BUILD)/hal_test_sanitize
 	"$(BUILD)/hal_test_sanitize"
-	$(HOST_CC) $(HOST_FLAGS) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer tests/oled_test.c -lm -o $(BUILD)/oled_test_sanitize
+	$(HOST_CC) $(HOST_FLAGS) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -I$(HAL_DIR)/include tests/oled_test.c -lm -o $(BUILD)/oled_test_sanitize
 	"$(BUILD)/oled_test_sanitize"
 
 $(BUILD)/hal_test: tests/hal_test.c $(SRC_DIR)/ADC.c $(HAL_DIR)/src/fw_adc.c $(SRC_DIR)/EEPROM.c $(SRC_DIR)/timer0.c $(SRC_DIR)/soft_i2c.c $(HDRS) Makefile | $(BUILD)

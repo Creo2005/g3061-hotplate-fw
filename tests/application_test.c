@@ -40,6 +40,9 @@ static volatile uint8_t EA = 1, heat;
 #define GPIO_Mode_Input_HIP 2
 #define GPIO_Mode_InOut_OD 3
 #define HAL_State_ON 1
+#define HAL_State_OFF 0
+/* Factory BGV 1190 mV as bgv_crtclear leaves it at idata 0xEF/0xF0. */
+#define IDATA_BYTE(address) ((address) == 0xEF ? 0x04 : 0xA6)
 static uint8_t key0, key1, extended, startup_step;
 static void mock_p3(uint8_t pins, uint8_t mode);
 static void mock_p1(uint8_t pins, uint8_t mode);
@@ -52,7 +55,7 @@ static void mock_p1(uint8_t pins, uint8_t mode);
 #undef main
 
 static uint8_t eeprom[0x800];
-static unsigned erases[4], writes[7], reads[7], displays, draws;
+static unsigned erases[4], writes[SET_COUNT], reads[SET_COUNT], displays, draws;
 static unsigned inverted_draws;
 static struct {
     uint8_t x, y, width, height, inverted;
@@ -109,9 +112,12 @@ static void reset_realtime(void) {
     EA = 1;
 }
 
+/* EEPROM layout, in Setting order; test_settings checks it against settings.c. */
+static const uint16_t addresses[SET_COUNT] = {0, 0x200, 0x204, 0x208, 0x400, 0x404, 0x600, 0x408};
+
 static unsigned address_index(uint16_t address) {
     unsigned n;
-    for (n = 0; n < 7; ++n)
+    for (n = 0; n < SET_COUNT; ++n)
         if (address == addresses[n])
             return n;
     assert(0);
@@ -120,13 +126,13 @@ static unsigned address_index(uint16_t address) {
 
 void EEPROM_read_n(uint16_t address, uint8_t *bytes, uint16_t size) {
     unsigned n = address_index(address);
-    assert(size == (n == 6 ? 1 : 2));
+    assert(size == 2);
     ++reads[n];
     memcpy(bytes, eeprom + address, size);
 }
 void EEPROM_write_n(uint16_t address, uint8_t *bytes, uint16_t size) {
     unsigned n = address_index(address);
-    assert(size == (n == 6 ? 1 : 2));
+    assert(size == 2);
     assert(paused && !heat);
     ticks(1100); // Model interrupts between IAP operations, not CPU-halted time.
     assert(!heat);
@@ -165,13 +171,12 @@ uint16_t get_adc(uint16_t channel) {
 }
 
 void OLED_display_clear(void) {}
-void OLED_Clear(void) {
-    if (integration) {
-        assert(integration == 5 && fault && !heat);
+void OLED_display(void) {
+    /* ui_fault publishes the SENSOR FAULT frame and main then halts. */
+    if (integration == 5) {
+        assert(fault && !heat);
         longjmp(pipeline_done, 1);
     }
-}
-void OLED_display(void) {
     ++displays;
     rendered_screen = screen;
     rendered_target = settings_get(SET_TARGET);
@@ -203,18 +208,21 @@ void OLED_ShowChar(uint8_t x, uint8_t y, uint8_t c, uint8_t size) {
     assert(x < 128 && y < 8 && size == 16);
     (void)c;
 }
+void OLED_DrawStringSmall(uint8_t x, uint8_t y, const char *text) {
+    assert(x < 128 && y + 8 <= 32 && text && *text);
+}
 void OLED_DrawPixel(uint8_t x, uint8_t y, uint8_t color) {
-    assert(x < 128 && y < 64 && color <= 1);
+    assert(x < 128 && y < 32 && color <= 1);
 }
 void OLED_DrawLine(uint8_t x, uint8_t y, uint8_t x2, uint8_t y2, uint8_t color) {
-    assert(x < 128 && x2 < 128 && y < 64 && y2 < 64 && color <= 1);
+    assert(x < 128 && x2 < 128 && y < 32 && y2 < 32 && color <= 1);
 }
 void OLED_DrawBitmap(uint8_t x, uint8_t y, uint8_t width, uint8_t height, const uint8_t *bmp,
                      uint8_t inverted) {
     unsigned n;
     volatile uint8_t byte;
     assert(inverted <= 1);
-    assert(x + width <= 128 && y + height / 8 <= 8);
+    assert(x + width <= 128 && y + height <= 32);
     if (record_draws) {
         assert(draw_count < sizeof draw_log / sizeof draw_log[0]);
         draw_log[draw_count].x = x;
@@ -224,8 +232,11 @@ void OLED_DrawBitmap(uint8_t x, uint8_t y, uint8_t width, uint8_t height, const 
         draw_log[draw_count].bmp = bmp;
         draw_log[draw_count++].inverted = inverted;
     }
-    if (x == 22 && y == 0) {
-        assert(width == 28 && height == 56);
+    if (x == 22 && y == 0 && screen == TOP) {
+        assert(width == 32 && height == 32 && selection < 4);
+        assert(bmp == page1_icon[selection] && !inverted);
+    } else if (x == 22 && y == 0) {
+        assert(width == 28 && height == 28);
         switch (screen) {
         case PID_MENU:
         case PID_EDIT:
@@ -250,20 +261,19 @@ void OLED_DrawBitmap(uint8_t x, uint8_t y, uint8_t width, uint8_t height, const 
     } else
         assert(!inverted);
     inverted_draws += inverted;
-    for (n = 0; n < (unsigned)width * (height / 8); ++n)
+    for (n = 0; n < (unsigned)width * ((height + 7) / 8); ++n)
         byte = bmp[n];
     (void)byte;
     ++draws;
 }
 
 static void seed(uint16_t target, uint16_t maximum, uint16_t minimum) {
-    const uint16_t defaults[] = {target, 10, 20, 30, maximum, minimum, 0};
+    const uint16_t defaults[SET_COUNT] = {target, 10, 20, 30, maximum, minimum, 0, 1000};
     unsigned n;
     memset(eeprom, 0xff, sizeof eeprom);
-    for (n = 0; n < 7; ++n) {
+    for (n = 0; n < SET_COUNT; ++n) {
         eeprom[addresses[n]] = (uint8_t)defaults[n];
-        if (n != 6)
-            eeprom[addresses[n] + 1] = defaults[n] >> 8;
+        eeprom[addresses[n] + 1] = defaults[n] >> 8;
     }
     settings_load();
 }
@@ -277,17 +287,19 @@ static void commit(void) {
 
 static void test_settings(void) {
     unsigned n;
-    const uint16_t layout[] = {0, 0x200, 0x204, 0x208, 0x400, 0x404, 0x600};
-    assert(!memcmp(layout, addresses, sizeof layout));
+    for (n = 0; n < SET_COUNT; ++n)
+        assert(descriptors[n].address == addresses[n]);
+    /* Blank EEPROM loads the defaults and marks every group dirty. */
     memset(eeprom, 0xff, sizeof eeprom);
     settings_load();
-    assert(settings_get(SET_TARGET) == 350 && settings_get(SET_MAX) == 350);
+    assert(settings_get(SET_TARGET) == 190 && settings_get(SET_MAX) == 350);
     assert(settings_get(SET_MIN) == 0 && settings_get(SET_MODE) == 0);
-    assert(settings_get(SET_KP) == 500 && settings_get(SET_KI) == 500 &&
-           settings_get(SET_KD) == 500);
-    assert(settings_dirty() == 1);
+    assert(settings_get(SET_KP) == 112 && settings_get(SET_KI) == 4 &&
+           settings_get(SET_KD) == 160);
+    assert(settings_get(SET_CAL) == 1000);
+    assert(settings_dirty() == 15);
     seed(300, 350, 1);
-    for (n = 0; n < 7; ++n)
+    for (n = 0; n < SET_COUNT; ++n)
         assert(reads[n] == 2);
     assert(!settings_dirty());
     settings_edit(SET_TARGET, 1);
@@ -304,19 +316,23 @@ static void test_settings(void) {
     assert(!settings_dirty());
     for (n = 0; n < 4; ++n)
         assert(erases[n] == 1);
-    for (n = 0; n < 7; ++n)
+    /* Calibration shares the limits' sector, so it is rewritten with them. */
+    for (n = 0; n < SET_COUNT; ++n)
         assert(writes[n] == 1);
     assert(eeprom[0] == 45 && eeprom[1] == 1);
     assert(eeprom[0x200] == 11 && eeprom[0x204] == 19 && eeprom[0x208] == 31);
     assert(eeprom[0x400] == 93 && eeprom[0x401] == 1 && eeprom[0x404] == 2 && eeprom[0x600] == 1);
-    assert(eeprom[0x202] == 255 && eeprom[0x403] == 255 && eeprom[0x601] == 255);
+    assert(eeprom[0x408] == 0xe8 && eeprom[0x409] == 3);
+    assert(eeprom[0x202] == 255 && eeprom[0x403] == 255 && eeprom[0x602] == 255);
     settings_load();
     assert(settings_get(SET_TARGET) == 301 && !settings_dirty());
+    /* Minimum not below maximum and target above maximum fall back to defaults. */
     seed(300, 200, 200);
-    assert(settings_get(SET_MIN) == 199 && settings_get(SET_TARGET) == 200);
+    assert(settings_get(SET_MIN) == 0 && settings_get(SET_TARGET) == 190);
+    assert(settings_dirty() == 5);
     settings_edit(SET_MIN, 1);
     settings_edit(SET_MAX, -1);
-    assert(settings_get(SET_MIN) == 199 && settings_get(SET_MAX) == 200);
+    assert(settings_get(SET_MIN) == 1 && settings_get(SET_MAX) == 200);
     seed(350, 350, 0);
     settings_edit(SET_MAX, -1);
     assert(settings_get(SET_TARGET) == 349 && settings_dirty() == 5);
@@ -325,7 +341,7 @@ static void test_settings(void) {
         settings_edit(SET_TARGET, -1);
         settings_edit(SET_MIN, 1);
     }
-    assert(settings_get(SET_KP) == 500 && settings_get(SET_MIN) == 200 &&
+    assert(settings_get(SET_KP) == 1000 && settings_get(SET_MIN) == 200 &&
            settings_get(SET_TARGET) == 200);
     for (n = 0; n < 1100; ++n)
         settings_edit(SET_KP, -1);
@@ -339,6 +355,18 @@ static void test_settings(void) {
     assert(settings_get(SET_KP) == 1000);
     settings_edit(SET_KP, -1);
     assert(settings_get(SET_KP) == 999);
+    /* Calibration: 700..1300, out-of-range EEPROM falls back to 1000. */
+    seed(100, 350, 0);
+    for (n = 0; n < 400; ++n)
+        settings_edit(SET_CAL, 1);
+    assert(settings_get(SET_CAL) == 1300 && settings_dirty() == 4);
+    for (n = 0; n < 700; ++n)
+        settings_edit(SET_CAL, -1);
+    assert(settings_get(SET_CAL) == 700);
+    eeprom[0x408] = 0x15; /* 1301 */
+    eeprom[0x409] = 5;
+    settings_load();
+    assert(settings_get(SET_CAL) == 1000 && settings_dirty() == 4);
 }
 
 static void test_pid(void) {
@@ -346,32 +374,32 @@ static void test_pid(void) {
     uint32_t random = 17;
     int64_t expected_integral = 0, expected_previous = 0;
     pid_reset();
-    assert(pid_step(100, 110, 1000, 1000, 1000) == 0);
+    assert(pid_step((int16_t)(100 - (110)), 1000, 1000, 1000) == 0);
     pid_reset();
-    assert(pid_step(350, 0, 1000, 1000, 1000) == 1000);
+    assert(pid_step((int16_t)(350 - (0)), 1000, 1000, 1000) == 1000);
     assert(previous == 350); // Term limits must not change raw previous error.
-    assert(pid_step(350, 350, 0, 0, 1000) == 0);
+    assert(pid_step((int16_t)(350 - (350)), 0, 0, 1000) == 0);
     pid_reset();
-    assert(pid_step(100, 95, 0, 1, 1000) == 1000);
+    assert(pid_step((int16_t)(100 - (95)), 0, 1, 1000) == 1000);
     assert(integral == 5 && previous == 5);
-    assert(pid_step(100, 95, 0, 1, 1000) == 10);
+    assert(pid_step((int16_t)(100 - (95)), 0, 1, 1000) == 10);
     pid_reset();
-    assert(pid_step(100, 100.9f, 100, 0, 0) == 0 && previous == 0);
+    assert(pid_step((int16_t)(100 - (100.9f)), 100, 0, 0) == 0 && previous == 0);
     for (n = 0; n < 1000; ++n)
-        pid_step(100, 99, 0, 0, 0);
+        pid_step((int16_t)(100 - (99)), 0, 0, 0);
     assert(integral == 500);
     for (n = 0; n < 2000; ++n)
-        pid_step(100, 101, 0, 0, 0);
+        pid_step((int16_t)(100 - (101)), 0, 0, 0);
     assert(integral == -500);
-    assert(pid_step(0, 400, 1000, 1000, 1000) == 0);
+    assert(pid_step((int16_t)(0 - (400)), 1000, 1000, 1000) == 0);
     pid_reset();
     assert(integral == 0 && previous == 0);
     for (t = 0; t <= 350; t += 7)
         for (actual = 0; actual <= 400; ++actual)
-            assert(pid_step(t, actual, 1000, 1000, 1000) <= 1000);
+            assert(pid_step((int16_t)(t - (actual)), 1000, 1000, 1000) <= 1000);
     pid_reset();
-    assert(pid_step(100, 99, 0, 1000, 0) == 1000);
-    assert(pid_step(100, 99, 0, 1000, 0) == 1000 && integral == 1);
+    assert(pid_step((int16_t)(100 - (99)), 0, 1000, 0) == 1000);
+    assert(pid_step((int16_t)(100 - (99)), 0, 1000, 0) == 1000 && integral == 1);
     pid_reset();
     for (n = 0; n < 50000; ++n) {
         uint16_t gains[3], result;
@@ -408,7 +436,7 @@ static void test_pid(void) {
             expected = 0;
         if (expected > 1000)
             expected = 1000;
-        result = pid_step(t, actual, gains[0], gains[1], gains[2]);
+        result = pid_step((int16_t)(t - (actual)), gains[0], gains[1], gains[2]);
         assert(result == expected && integral == expected_integral && previous == error);
         expected_previous = error;
     }
@@ -530,7 +558,7 @@ static void test_realtime(void) {
     ticks(1);
     assert(!heat && waiting);
     pid_reset();
-    realtime_publish(pid_step(350, 0, 10, 20, 30));
+    realtime_publish(pid_step((int16_t)(350 - (0)), 10, 20, 30));
     ticks(999);
     assert(heat && !waiting);
     realtime_pause();
@@ -581,25 +609,46 @@ static void test_realtime(void) {
     realtime_enable(1);
     realtime_sample();
     pid_reset();
-    duty = pid_step(350, 0, 10, 20, 30);
+    duty = pid_step((int16_t)(350 - (0)), 10, 20, 30);
     ticks(2000); // Stale interrupt between PID calculation and publication.
     realtime_publish(duty);
     assert(waiting && !heat && !pending);
 }
 
+/* Display-side measurements without running the ADC pipeline. */
+static void set_temperature(uint16_t degrees) {
+    temperature_sum = (uint32_t)degrees * MEASUREMENT_SAMPLE_COUNT;
+}
+
+static uint16_t adc_for_temperature(uint16_t degrees) {
+    uint16_t code;
+    for (code = 682; code <= 1449; ++code)
+        if (temperature_from_adc(code) == degrees)
+            return code;
+    assert(0);
+    return 0;
+}
+
 static void test_measurements(void) {
-    uint16_t code, cutoff = 0;
+    uint16_t code, cutoff = 0, t1000, t1001;
+    uint32_t vcc;
     reset_realtime();
-    count = index = 0;
+    seed(300, 350, 1);
+    measurements_init(1190);
+    primed = 0;
+    memset(adc_calls, 0, sizeof adc_calls);
+    adc_temperature = 1000;
     assert(measurements_sample());
-    assert(adc_calls[0] == 30 && adc_calls[1] == 30 && adc_calls[15] == 30);
-    assert(measurements_temperature() == temperature_from_adc(adc_temperature));
-    assert(fabsf(measurements_voltage() - 20 * 1.19f * 2048 / 1477) < 0.001f);
+    assert(adc_calls[0] == 1 && adc_calls[1] == 1 && adc_calls[15] == 1);
+    t1000 = temperature_from_adc(1000);
+    t1001 = temperature_from_adc(1001);
+    assert(measurements_temperature() == t1000); // Primed, not ramped from zero.
+    vcc = (1190UL * 4096 * 10 + 1477 / 2) / 1477;
+    assert(measurements_voltage_centivolts() == (vcc * 2048 + 10240) / 20480);
     adc_temperature = 1001;
     assert(measurements_sample());
-    assert(adc_calls[0] == 31 && adc_calls[1] == 31 && adc_calls[15] == 60);
-    assert(fabsf(measurements_temperature() -
-                 (29 * temperature_from_adc(1000) + temperature_from_adc(1001)) / 30.0f) < 0.001f);
+    assert(adc_calls[0] == 2 && adc_calls[1] == 2 && adc_calls[15] == 2);
+    assert(measurements_temperature() == (29u * t1000 + t1001 + 15) / 30);
     realtime_enable(1);
     realtime_sample();
     realtime_publish(1000);
@@ -620,10 +669,10 @@ static void test_measurements(void) {
     adc_reference = 1477;
     for (code = 0; code < 4096; ++code) {
         uint16_t temp = temperature_from_adc(code);
-        if (code < 682 || code > 1355)
+        if (code < 682 || code > 1449)
             assert(temp == TEMPERATURE_INVALID);
         else
-            assert(temp <= 400);
+            assert(temp <= 479);
         if (!cutoff && temp != TEMPERATURE_INVALID && temp >= 360)
             cutoff = code;
     }
@@ -638,7 +687,34 @@ static void test_measurements(void) {
     reset_realtime();
     adc_temperature = 4095;
     assert(!measurements_sample() && fault);
+    /* Regression: an open sensor must latch the heater off, not be averaged
+     * in until the mean wraps negative and the controller heats flat out. */
     reset_realtime();
+    adc_temperature = 1000;
+    assert(measurements_sample());
+    realtime_enable(1);
+    realtime_sample();
+    realtime_publish(1000);
+    ticks(1000);
+    assert(heat);
+    adc_temperature = 4095;
+    assert(!measurements_sample() && fault && !heat);
+    assert(measurements_temperature() < 400);
+    /* Calibration scales the rise above 25 C; the cutoff ignores it. */
+    reset_realtime();
+    values[SET_CAL] = 864;
+    primed = 0;
+    adc_temperature = adc_for_temperature(150);
+    assert(measurements_sample() && measurements_temperature() == 133);
+    primed = 0;
+    adc_temperature = adc_for_temperature(25);
+    assert(measurements_sample() && measurements_temperature() == 25);
+    values[SET_CAL] = 700;
+    adc_temperature = cutoff;
+    assert(!measurements_sample() && fault);
+    reset_realtime();
+    values[SET_CAL] = 1000;
+    primed = 0;
     adc_temperature = 1000;
     assert(measurements_sample());
 }
@@ -651,12 +727,12 @@ static void expect_draw(unsigned n, uint8_t x, uint8_t y, uint8_t width, uint8_t
            draw_log[n].inverted == inverted);
 }
 
-/* Exact ordered bitmap calls from the pre-refactor layout, with labels absent.
+/* Exact ordered bitmap calls for the 128x32 layout; text labels are mocked out.
  * The OLED suite separately verifies the pixels produced by these calls. */
 static void test_menu_rendering(void) {
     unsigned active_mode, profile, item, n, next, digits, tabs, divisor;
     uint16_t value;
-    uint16_t before[7];
+    uint16_t before[SET_COUNT];
     const uint8_t *icon;
     uint8_t editing, inverted;
     for (profile = 0; profile < 2; ++profile) {
@@ -669,17 +745,17 @@ static void test_menu_rendering(void) {
             memcpy(before, values, sizeof before);
             for (screen = TOP; screen <= TEMP_EDIT; ++screen) {
                 editing = screen == PID_EDIT || screen == TEMP_EDIT;
-                tabs = screen == TOP || screen == PID_MENU || screen == PID_EDIT ? 4 : 3;
+                tabs = screen == MODE_MENU ? 3 : 4;
                 for (item = 0; item < tabs; ++item) {
                     selection = item;
                     draw_count = 0;
                     record_draws = 1;
                     ui_render(0);
                     record_draws = 0;
-                    expect_draw(0, 109, 1, 17, 48, editing ? page1_arrrb : page1_arrrw, 0);
-                    expect_draw(1, 2, 1, 17, 48, editing ? page1_arrlb : page1_arrlw, 0);
+                    expect_draw(0, 109, 4, 17, 24, editing ? page1_arrrb : page1_arrrw, 0);
+                    expect_draw(1, 2, 4, 17, 24, editing ? page1_arrlb : page1_arrlw, 0);
                     if (screen == TOP) {
-                        expect_draw(2, 48, 0, 32, 64, page1_icon[item], 0);
+                        expect_draw(2, 22, 0, 32, 32, page1_icon[item], 0);
                         assert(draw_count == 3);
                         continue;
                     }
@@ -697,24 +773,25 @@ static void test_menu_rendering(void) {
                         icon = TEMP[item];
                         inverted = !editing && item != TEMP_BACK;
                         if (editing) {
-                            digits = 3;
+                            digits = item == TEMP_CAL ? 4 : 3;
                             if (item < TEMP_BACK)
-                                value = before[item == TEMP_MAX ? SET_MAX : SET_MIN];
+                                value = before[temp_fields[item]];
                         }
                     } else {
                         icon = mode[item];
                         inverted = item != MODE_BACK && item != active_mode;
                     }
-                    expect_draw(2, 22, 0, 28, 56, icon, inverted);
+                    expect_draw(2, 22, 0, 28, 28, icon, inverted);
                     next = 3;
-                    divisor = digits == 4 ? 1000 : 100;
+                    /* Digits are drawn least significant first, right to left. */
+                    divisor = 1;
                     for (n = 0; n < digits; ++n) {
-                        expect_draw(next++, 53 + 8 * n, 4, 8, 24, SMALLNUM[value / divisor % 10],
-                                    0);
-                        divisor /= 10;
+                        expect_draw(next++, 53 + 8 * (digits - 1 - n), 16, 8, 12,
+                                    SMALLNUM[value / divisor % 10], 0);
+                        divisor *= 10;
                     }
                     for (n = 0; n < tabs; ++n)
-                        expect_draw(next++, 22 + (tabs == 4 ? 24 : 36) * n, 7, 12, 8,
+                        expect_draw(next++, 22 + 72 / (tabs - 1) * n, 28, 12, 4,
                                     n == item ? tab2 : tab, 0);
                     assert(draw_count == next);
                     assert(screen >= PID_MENU && selection == item);
@@ -735,7 +812,8 @@ static void test_ui(void) {
                       {PID_EDIT, PID_KI, SET_KI},
                       {PID_EDIT, PID_KD, SET_KD},
                       {TEMP_EDIT, TEMP_MAX, SET_MAX},
-                      {TEMP_EDIT, TEMP_MIN, SET_MIN}};
+                      {TEMP_EDIT, TEMP_MIN, SET_MIN},
+                      {TEMP_EDIT, TEMP_CAL, SET_CAL}};
     seed(300, 350, 1);
     for (item = PID_KP; item <= PID_BACK; ++item) {
         selection = item;
@@ -753,13 +831,13 @@ static void test_ui(void) {
         screen = TEMP_MENU;
         draws = inverted_draws = 0;
         ui_render(0);
-        assert(draws == 6 && inverted_draws == (item != TEMP_BACK));
+        assert(draws == 7 && inverted_draws == (item != TEMP_BACK)); // 2 arrows, icon, 4 tabs.
         if (item != TEMP_BACK) {
             ui_input(BUTTON_EVENT_BOTH_TAP);
             assert(screen == TEMP_EDIT && selection == item);
             draws = inverted_draws = 0;
             ui_render(0);
-            assert(draws == 9 && !inverted_draws);
+            assert(draws == (item == TEMP_CAL ? 11u : 10u) && !inverted_draws); // Plus digits.
             ui_input(BUTTON_EVENT_BOTH_TAP);
             assert(screen == TEMP_MENU && selection == item);
             inverted_draws = 0;
@@ -800,7 +878,7 @@ static void test_ui(void) {
             ui_input(BUTTON_EVENT_LEFT_RELEASE);
         ui_input(BUTTON_EVENT_BOTH_TAP);
         assert(screen == menus[menu] && selection == 0);
-        for (item = 0; item < (menu == 0 ? 3u : 2u); ++item) {
+        for (item = 0; item < (menu == 2 ? 2u : 3u); ++item) {
             ui_render(0);
             ui_input(BUTTON_EVENT_BOTH_TAP);
             ui_render(0);
@@ -818,7 +896,7 @@ static void test_ui(void) {
         ui_input(BUTTON_EVENT_LEFT_RELEASE);
         assert(selection == 0);
         ui_input(BUTTON_EVENT_RIGHT_RELEASE);
-        assert(selection == (menu == 0 ? 3 : 2));
+        assert(selection == (menu == 2 ? 2 : 3));
         ui_input(BUTTON_EVENT_BOTH_TAP);
         assert(screen == TOP && selection == menu);
         ui_input(BUTTON_EVENT_BOTH_HOLD);
@@ -848,14 +926,14 @@ static void test_ui(void) {
     ui_input(BUTTON_EVENT_BOTH_HOLD);
     assert(ui_home());
     for (n = 0; n < sizeof edit_cases / sizeof edit_cases[0]; ++n) {
-        uint16_t before[7];
+        uint16_t before[SET_COUNT];
         seed(300, 350, 1);
         memcpy(before, values, sizeof before);
         screen = edit_cases[n].screen;
         selection = edit_cases[n].item;
         assert(selected_setting() == edit_cases[n].field);
         ui_input(BUTTON_EVENT_RIGHT_RELEASE);
-        for (item = 0; item < 7; ++item)
+        for (item = 0; item < SET_COUNT; ++item)
             assert(values[item] == before[item] - (item == (unsigned)edit_cases[n].field));
         ui_input(BUTTON_STATE_LEFT_HELD);
         assert(!memcmp(before, values, sizeof before));
@@ -904,22 +982,23 @@ static void test_ui(void) {
     screen = HOME;
     seed(250, 350, 100);
     settings_edit(SET_MODE, 1);
-    temperature = 300;
+    /* The graph is 30 pixels tall: (300 - 100) * 30 / (350 - 100) = 24. */
+    set_temperature(300);
     ui_render(1);
-    assert(history[100] == 48);
-    temperature = 100;
+    assert(history[100] == 24);
+    set_temperature(100);
     ui_render(0);
-    assert(history[100] == 48);
+    assert(history[100] == 24);
     ui_render(1);
     assert(history[100] == 0);
-    temperature = 359;
+    set_temperature(359);
     ui_render(1);
-    assert(history[100] == 60);
+    assert(history[100] == 30);
     values[SET_MAX] = values[SET_MIN];
     ui_render(1);
     assert(history[100] == 0);
     values[SET_MODE] = 0;
-    voltage = 1e6f;
+    voltage_centivolts = 9990;
     ui_render(0);
     ui_fault();
     assert(displays > 20 && draws > 100);
@@ -1058,7 +1137,7 @@ static void test_pipeline(void) {
     seed(300, 350, 1);
     pid_reset();
     screen = HOME;
-    count = index = 0;
+    primed = 0;
     pending_button_events = held_states = was_pressed = single_release_pending = 0;
     both_gesture = gesture_blocked = 0;
     adc_temperature = 1000;

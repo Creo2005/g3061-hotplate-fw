@@ -11,7 +11,7 @@
  * I2C observations are mock pin values at NOPs, not physical waveforms;
  * they do not cover edges between NOPs, bus timing or slave ACK/NACK.
  * main.c initialization and GPIO setup other than i2c_init are not included.
- * SYS_DelayUs is mocked to check ADC delay requests, not elapsed time.
+ * SYS_Delay is mocked to check ADC delay requests, not elapsed time.
  */
 #include <assert.h>
 #include <stdint.h>
@@ -28,6 +28,7 @@
 #define __CONF_FOSC 33177600UL
 #define __CONF_CLKDIV 0
 #define __CONF_MCU_MODEL 0x2A
+#define TIMER_ENABLE_TIMER2
 #define __CONF_MCU_TYPE 3
 
 static volatile uint8_t P_SW2, ADCTIM, ADCCFG, ADC_CONTR, ADC_RES, ADC_RESL;
@@ -54,10 +55,10 @@ static struct {
     uint8_t scl, sda;
 } i2c_states[16];
 
-void SYS_DelayUs(uint16_t t) {
+void SYS_Delay(uint16_t t) {
     assert(!i2c_capture && !iap_active && !adc_pending);
     ++adc_delay_calls;
-    assert(t == 20);
+    assert(t == 2); /* ms of ADC power stabilization */
     assert((ADC_CONTR & 0x10) == 0);
 }
 
@@ -113,6 +114,13 @@ static void mock_nop(void) {
     }
 }
 
+/* Software I2C spaces its edges with SYS_DelayUs(2); observe the bus there
+ * exactly as the earlier NOP-spaced implementation was observed. */
+void SYS_DelayUs(uint16_t t) {
+    assert(t == 2 && i2c_capture);
+    mock_nop();
+}
+
 static void test_adc(void) {
     uint32_t saved, channel, code;
     assert(!i2c_capture);
@@ -129,13 +137,13 @@ static void test_adc(void) {
         assert(P_SW2 == (saved | 0x80u));
         assert(ADCTIM == 0x3F);
         assert(ADCCFG == (saved | 0x2Fu));
-        assert(ADC_CONTR == (saved & ~0x10u));
+        assert(ADC_CONTR == ((saved | 0x80u) & ~0x10u)); // Powered on at init.
         assert(ADC_RES == saved && ADC_RESL == (uint8_t)~saved);
     }
     /* Normal startup configures reset-state registers without clearing results. */
     ADCCFG = ADC_CONTR = 0;
     adc_init();
-    assert(ADCCFG == 0x2F && ADC_CONTR == 0);
+    assert(ADCCFG == 0x2F && ADC_CONTR == 0x80);
     for (channel = 0; channel < 16; ++channel) {
         for (code = 0; code < 4096; ++code) {
             adc_channel = channel;

@@ -17,6 +17,13 @@ static uint8_t reset_pin;
 #define OLED_RES_PIN 8
 #define GPIO_Mode_Output_PP 1
 #define GPIO_P2_SetMode(pins, mode) assert(0)
+/* oled.c needs only SYS_Delay from the HAL; keep target SFR headers out. */
+#define ___FW_SYS_H___
+#define __xdata
+void SYS_Delay(uint16_t t) {
+    (void)t;
+    assert(0);
+}
 
 /* Unrelated legacy line drawing has no-effect for-loop initializers. */
 #pragma GCC diagnostic push
@@ -42,27 +49,31 @@ void i2c_clock_ack(void) {
     assert(0);
 }
 
-static void check_bitmap(uint8_t x, uint8_t page, uint8_t w, uint8_t h, const uint8_t *bmp) {
-    unsigned inverted, offset, bit;
-    uint8_t expected;
+static unsigned buffer_pixel(unsigned x, unsigned y) {
+    return oled_buffer[(y / 8) * OLED_WIDTH + x] >> (y % 8) & 1;
+}
+
+/* Independent per-pixel oracle over the whole 128x32 frame: pixels inside the
+ * clipped rectangle come from the page-major source, all others keep the fill. */
+static void check_bitmap(uint8_t x0, uint8_t y0, uint8_t w, uint8_t h, const uint8_t *bmp) {
+    unsigned inverted, x, y, expected;
     for (inverted = 0; inverted < 2; ++inverted) {
-        memset(_buf, 0xa5, sizeof _buf);
+        memset(oled_buffer, 0xa5, sizeof oled_buffer);
         if (inverted)
-            OLED_DrawBMP_2_Inverted(x, page, w, h, bmp);
+            OLED_DrawBMP_2_Inverted(x0, y0, w, h, bmp);
         else
-            OLED_DrawBMP_2(x, page, w, h, bmp);
-        for (offset = 0; offset < sizeof _buf; ++offset) {
-            unsigned column = offset % 128, row = offset / 128;
-            expected = 0xa5;
-            if (column >= x && column < x + w && row >= page && row < page + h / 8) {
-                expected = bmp[(row - page) * w + column - x];
-                /* Independent per-pixel oracle, including the rectangle's corners. */
-                if (inverted)
-                    for (bit = 0; bit < 8; ++bit)
-                        expected ^= (uint8_t)(1u << bit);
+            OLED_DrawBMP_2(x0, y0, w, h, bmp);
+        for (y = 0; y < OLED_HEIGHT; ++y)
+            for (x = 0; x < OLED_WIDTH; ++x) {
+                expected = 0xa5 >> (y % 8) & 1;
+                if (x >= x0 && x < (unsigned)x0 + w && y >= y0 && y < (unsigned)y0 + h) {
+                    unsigned r = y - y0, c = x - x0;
+                    expected = bmp[(r / 8) * w + c] >> (r % 8) & 1;
+                    if (inverted)
+                        expected ^= 1;
+                }
+                assert(buffer_pixel(x, y) == expected);
             }
-            assert(_buf[offset] == expected);
-        }
     }
 }
 
@@ -70,38 +81,46 @@ static void test_macro_arguments(void) {
     const uint8_t bytes[] = {0x36, 0x81};
     unsigned inverted, offset;
     for (inverted = 0; inverted < 2; ++inverted) {
-        uint8_t x = 17, page = 2, w = 1, h = 8;
+        uint8_t x = 17, y = 16, w = 1, h = 8;
         const uint8_t *bmp = bytes;
-        memset(_buf, 0xa5, sizeof _buf);
+        memset(oled_buffer, 0xa5, sizeof oled_buffer);
         if (inverted)
-            OLED_DrawBMP_2_Inverted(x++, page++, w++, h++, bmp++);
+            OLED_DrawBMP_2_Inverted(x++, y++, w++, h++, bmp++);
         else
-            OLED_DrawBMP_2(x++, page++, w++, h++, bmp++);
-        assert(x == 18 && page == 3 && w == 2 && h == 9 && bmp == bytes + 1);
-        for (offset = 0; offset < sizeof _buf; ++offset)
-            assert(_buf[offset] == (offset == 2 * 128 + 17 ? (inverted ? 0xc9 : 0x36) : 0xa5));
+            OLED_DrawBMP_2(x++, y++, w++, h++, bmp++);
+        assert(x == 18 && y == 17 && w == 2 && h == 9 && bmp == bytes + 1);
+        for (offset = 0; offset < sizeof oled_buffer; ++offset)
+            assert(oled_buffer[offset] ==
+                   (offset == 2 * 128 + 17 ? (inverted ? 0xc9 : 0x36) : 0xa5));
     }
 }
 
 int main(void) {
-    uint8_t bytes[256];
+    uint8_t bytes[512];
     unsigned n;
     for (n = 0; n < sizeof bytes; ++n)
-        bytes[n] = n;
-    check_bitmap(17, 2, 64, 32, bytes); // All byte values, nonzero origin, four pages.
-    check_bitmap(0, 0, 128, 16, bytes);
-    check_bitmap(64, 4, 64, 32, bytes); // Right and bottom display edges.
-    check_bitmap(5, 3, 0, 16, bytes);
-    check_bitmap(5, 3, 16, 0, bytes);
-    check_bitmap(5, 3, 16, 15, bytes); // Preserve whole-page truncation.
-    for (n = 0; n < sizeof PID / sizeof PID[0]; ++n)
-        check_bitmap(22, 0, 28, 56, PID[n]);
-    assert(sizeof TEMP == 3 * 28 * 7 && sizeof mode == 3 * 28 * 7);
-    for (n = 0; n < 3; ++n) {
-        check_bitmap(22, 0, 28, 56, TEMP[n]);
-        check_bitmap(100, 1, 28, 56, TEMP[n]); // Icon touches right and bottom edges.
-        check_bitmap(22, 0, 28, 56, mode[n]);
-        check_bitmap(100, 1, 28, 56, mode[n]);
+        bytes[n] = (uint8_t)(n * 37 + 11);
+    check_bitmap(17, 0, 64, 32, bytes); // Four aligned pages, nonzero x.
+    check_bitmap(0, 0, 128, 32, bytes); // Whole frame.
+    check_bitmap(64, 8, 64, 32, bytes); // Clipped at right and bottom edges.
+    check_bitmap(5, 3, 0, 16, bytes);   // Zero width draws nothing.
+    check_bitmap(5, 3, 16, 0, bytes);   // Zero height draws nothing.
+    for (n = 1; n < 8; ++n)
+        check_bitmap(9, n, 20, 15, bytes); // Unaligned y and partial final page.
+    check_bitmap(127, 31, 4, 4, bytes);    // Single surviving pixel.
+    check_bitmap(128, 0, 4, 4, bytes);     // Fully off screen.
+    for (n = 0; n < sizeof PID / sizeof PID[0]; ++n) {
+        check_bitmap(22, 0, 28, 28, PID[n]);
+        check_bitmap(100, 4, 28, 28, PID[n]); // Touches right and bottom edges.
+    }
+    assert(sizeof TEMP == 4 * 28 * 4 && sizeof mode == 3 * 28 * 4);
+    for (n = 0; n < sizeof TEMP / sizeof TEMP[0]; ++n) {
+        check_bitmap(22, 0, 28, 28, TEMP[n]);
+        check_bitmap(100, 4, 28, 28, TEMP[n]);
+    }
+    for (n = 0; n < sizeof mode / sizeof mode[0]; ++n) {
+        check_bitmap(22, 0, 28, 28, mode[n]);
+        check_bitmap(100, 4, 28, 28, mode[n]);
     }
     test_macro_arguments();
     puts("OLED bitmap tests passed");
