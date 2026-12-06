@@ -30,7 +30,7 @@ void SYS_Delay(uint16_t t) {
 #pragma GCC diagnostic ignored "-Wunused-value"
 #include "../src/oled.c"
 #pragma GCC diagnostic pop
-#include "../src/bmp.h"
+#include "../src/ui_font.h"
 
 void i2c_init(void) {
     assert(0);
@@ -95,6 +95,34 @@ static void test_macro_arguments(void) {
     }
 }
 
+/* Independent per-pixel oracle for filled and cleared rectangles. */
+static void check_fill(uint8_t x0, uint8_t y0, uint8_t w, uint8_t h) {
+    unsigned color, x, y, expected;
+    for (color = 0; color < 2; ++color) {
+        memset(oled_buffer, 0xa5, sizeof oled_buffer);
+        OLED_FillRect(x0, y0, w, h, color);
+        for (y = 0; y < OLED_HEIGHT; ++y)
+            for (x = 0; x < OLED_WIDTH; ++x) {
+                expected = 0xa5 >> (y % 8) & 1;
+                if (x >= x0 && x < (unsigned)x0 + w && y >= y0 && y < (unsigned)y0 + h)
+                    expected = color;
+                assert(buffer_pixel(x, y) == expected);
+            }
+    }
+}
+
+static void test_fill_rect(void) {
+    unsigned y, h;
+    for (y = 0; y < OLED_HEIGHT; ++y)
+        for (h = 1; h <= OLED_HEIGHT; h += 3)
+            check_fill(5, y, 40, h); // Every start row, single and multi-page spans.
+    check_fill(0, 0, 128, 32);
+    check_fill(120, 28, 20, 20); // Clipped at right and bottom.
+    check_fill(3, 3, 0, 5);      // Zero width.
+    check_fill(3, 3, 5, 0);      // Zero height.
+    check_fill(128, 0, 4, 4);    // Off screen.
+}
+
 int main(void) {
     uint8_t bytes[512];
     unsigned n;
@@ -109,20 +137,17 @@ int main(void) {
         check_bitmap(9, n, 20, 15, bytes); // Unaligned y and partial final page.
     check_bitmap(127, 31, 4, 4, bytes);    // Single surviving pixel.
     check_bitmap(128, 0, 4, 4, bytes);     // Fully off screen.
-    for (n = 0; n < sizeof PID / sizeof PID[0]; ++n) {
-        check_bitmap(22, 0, 28, 28, PID[n]);
-        check_bitmap(100, 4, 28, 28, PID[n]); // Touches right and bottom edges.
+    for (n = 0; n < sizeof ui_glyphs / sizeof ui_glyphs[0]; ++n) {
+        check_bitmap(0, 0, UI_FONT_W, UI_FONT_H, ui_glyphs[n]);
+        check_bitmap(122, 22, UI_FONT_W, UI_FONT_H, ui_glyphs[n]); // Bottom-right row.
+        check_bitmap(7, 11, UI_FONT_W, UI_FONT_H, ui_glyphs[n]);   // Unaligned middle row.
     }
-    assert(sizeof TEMP == 4 * 28 * 4 && sizeof mode == 3 * 28 * 4);
-    for (n = 0; n < sizeof TEMP / sizeof TEMP[0]; ++n) {
-        check_bitmap(22, 0, 28, 28, TEMP[n]);
-        check_bitmap(100, 4, 28, 28, TEMP[n]);
+    for (n = 0; n < 10; ++n) {
+        check_bitmap(30, 0, UI_BIG_W, UI_BIG_H, ui_big_digits[n]);
+        check_bitmap(120, 20, UI_BIG_W, UI_BIG_H, ui_big_digits[n]); // Clipped both ways.
     }
-    for (n = 0; n < sizeof mode / sizeof mode[0]; ++n) {
-        check_bitmap(22, 0, 28, 28, mode[n]);
-        check_bitmap(100, 4, 28, 28, mode[n]);
-    }
+    test_fill_rect();
     test_macro_arguments();
-    puts("OLED bitmap tests passed");
+    puts("OLED tests passed: bitmaps, UI glyphs, filled rectangles");
     return 0;
 }

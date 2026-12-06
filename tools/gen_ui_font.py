@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""Generate src/ui_font.h: Ukrainian UI strings and the glyphs they use.
+
+Text glyphs come from the public-domain X11 misc-fixed 6x10 BDF font in
+tools/fonts. Large temperature digits are rendered from DejaVu Sans Bold
+(Bitstream Vera / DejaVu licence) at build-tool time; pass its path with
+--ttf. The generated header is committed, so the firmware build itself
+needs neither Python nor the fonts.
+
+Glyph data is page-major, bit 0 at the top, as OLED_DrawBitmap expects.
+Strings are glyph indices terminated by UI_END. Indices 0..9 are always the
+digits, so numbers can be drawn without a lookup.
+
+    python3 tools/gen_ui_font.py --ttf /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
+"""
+import argparse
+import os
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+
+CELL_W, CELL_H, ASCENT = 6, 10, 8
+BIG_W, BIG_H = 15, 24
+
+# Always present, in this order: digits first, then symbols used by numbers.
+FIXED = "0123456789 .%°-+:"
+
+STRINGS = [
+    ("TXT_KP", "Коеф. P"),
+    ("TXT_KI", "Коеф. I"),
+    ("TXT_KD", "Коеф. D"),
+    ("TXT_MAX", "Макс. темп."),
+    ("TXT_MIN", "Мін. темп."),
+    ("TXT_CAL", "Калібрування"),
+    ("TXT_MODE", "Екран"),
+    ("TXT_EXIT", "Вихід"),
+    ("TXT_DIGITS", "Цифри"),
+    ("TXT_GRAPH", "Графік"),
+    ("TXT_TARGET", "Ціль"),
+    ("TXT_OFF", "ВИМК"),
+    ("TXT_HEAT", "НАГРІВ"),
+    ("TXT_HOLD", "ТРИМАЄ"),
+    ("TXT_VOLT", "В"),
+    ("TXT_FAULT1", "ПОМИЛКА ДАТЧИКА"),
+    ("TXT_FAULT2", "Вимкніть живлення"),
+]
+
+
+def load_bdf(path):
+    glyphs, cur, rows = {}, None, None
+    with open(path, encoding="latin-1") as f:
+        for line in f:
+            parts = line.split()
+            if not parts:
+                continue
+            if parts[0] == "ENCODING":
+                cur = {"code": int(parts[1])}
+            elif parts[0] == "BBX" and cur is not None:
+                cur["bbx"] = tuple(int(p) for p in parts[1:5])
+            elif parts[0] == "BITMAP" and cur is not None:
+                rows = []
+            elif parts[0] == "ENDCHAR" and cur is not None:
+                cur["rows"] = rows
+                glyphs[cur["code"]] = cur
+                cur, rows = None, None
+            elif rows is not None:
+                rows.append(int(parts[0], 16))
+    return glyphs
+
+
+def cell_from_bdf(g):
+    w, h, xoff, yoff = g["bbx"]
+    pixels = [[0] * CELL_W for _ in range(CELL_H)]
+    nbytes = (w + 7) // 8
+    for i, row in enumerate(g["rows"]):
+        y = ASCENT - (yoff + h) + i
+        for b in range(w):
+            if row >> (nbytes * 8 - 1 - b) & 1:
+                x = xoff + b
+                if 0 <= x < CELL_W and 0 <= y < CELL_H:
+                    pixels[y][x] = 1
+    return pixels
+
+
+def pack(pixels, w, h):
+    out = []
+    for page in range((h + 7) // 8):
+        for x in range(w):
+            v = 0
+            for bit in range(8):
+                y = page * 8 + bit
+                if y < h and pixels[y][x]:
+                    v |= 1 << bit
+            out.append(v)
+    return out
+
+
+def big_digits(ttf):
+    from PIL import Image, ImageDraw, ImageFont
+
+    # Largest size whose digit height fits the cell with one spare row.
+    for size in range(40, 10, -1):
+        font = ImageFont.truetype(ttf, size)
+        box = font.getbbox("0123456789")
+        if box[3] - box[1] <= BIG_H - 1 and max(
+                font.getbbox(d)[2] - font.getbbox(d)[0] for d in "0123456789") <= BIG_W - 1:
+            break
+    top = box[1]
+    cells = []
+    for d in "0123456789":
+        img = Image.new("L", (BIG_W, BIG_H), 0)
+        draw = ImageDraw.Draw(img)
+        b = font.getbbox(d)
+        x = (BIG_W - (b[2] - b[0])) // 2 - b[0]
+        draw.text((x, -top), d, font=font, fill=255)
+        px = [[1 if img.getpixel((xx, yy)) >= 128 else 0 for xx in range(BIG_W)]
+              for yy in range(BIG_H)]
+        cells.append(px)
+    return cells
+
+
+def c_array(data, indent="    ", per_line=16):
+    lines = []
+    for i in range(0, len(data), per_line):
+        lines.append(indent + ", ".join("0x%02X" % v for v in data[i:i + per_line]) + ",")
+    return "\n".join(lines)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--ttf", required=True, help="DejaVuSans-Bold.ttf")
+    ap.add_argument("--out", default=os.path.join(ROOT, "src", "ui_font.h"))
+    ap.add_argument("--preview", help="write a PNG with every glyph and string")
+    args = ap.parse_args()
+
+    bdf = load_bdf(os.path.join(HERE, "fonts", "6x10.bdf"))
+    chars = list(FIXED)
+    for _, text in STRINGS:
+        for ch in text:
+            if ch not in chars:
+                chars.append(ch)
+    assert len(chars) < 255
+    missing = [c for c in chars if ord(c) not in bdf]
+    assert not missing, missing
+    index = {c: i for i, c in enumerate(chars)}
+    cells = [cell_from_bdf(bdf[ord(c)]) for c in chars]
+    big = big_digits(args.ttf)
+
+    o = []
+    o.append("/* Generated by tools/gen_ui_font.py. Do not edit. */")
+    o.append("/* Text: X11 misc-fixed 6x10 (public domain). Large digits: rendered")
+    o.append(" * from DejaVu Sans Bold (Bitstream Vera / DejaVu licence). */")
+    o.append("#ifndef UI_FONT_INCLUDED")
+    o.append("#define UI_FONT_INCLUDED")
+    o.append("#include <stdint.h>")
+    o.append("")
+    o.append("#define UI_FONT_W %d" % CELL_W)
+    o.append("#define UI_FONT_H %d" % CELL_H)
+    o.append("#define UI_BIG_W %d" % BIG_W)
+    o.append("#define UI_BIG_H %d" % BIG_H)
+    o.append("#define UI_END 0xFF")
+    for name, ch in (("UI_G_SPACE", " "), ("UI_G_DOT", "."), ("UI_G_PERCENT", "%"),
+                     ("UI_G_DEGREE", "°"), ("UI_G_MINUS", "-"), ("UI_G_PLUS", "+"),
+                     ("UI_G_COLON", ":")):
+        o.append("#define %s %d" % (name, index[ch]))
+    o.append("")
+    for i, (name, text) in enumerate(STRINGS):
+        o.append("#define %s %d /* %s */" % (name, i, text))
+    o.append("#define TXT_COUNT %d" % len(STRINGS))
+    o.append("")
+    o.append("static const __code uint8_t ui_glyphs[%d][%d] = {" % (len(chars), CELL_W * 2))
+    for c, cell in zip(chars, cells):
+        label = c if c != "\\" else "backslash"
+        o.append("    {" + ", ".join("0x%02X" % v for v in pack(cell, CELL_W, CELL_H)) +
+                 "}, /* U+%04X */" % ord(c))
+    o.append("};")
+    o.append("")
+    o.append("static const __code uint8_t ui_big_digits[10][%d] = {" % (BIG_W * 3))
+    for cell in big:
+        o.append("    {")
+        o.append(c_array(pack(cell, BIG_W, BIG_H), "        ", 15))
+        o.append("    },")
+    o.append("};")
+    o.append("")
+    flat, offsets = [], []
+    for _, text in STRINGS:
+        offsets.append(len(flat))
+        flat += [index[ch] for ch in text] + [0xFF]
+    o.append("static const __code uint8_t ui_text_data[%d] = {" % len(flat))
+    o.append(c_array(flat))
+    o.append("};")
+    o.append("static const __code uint16_t ui_text_offset[TXT_COUNT] = {")
+    o.append("    " + ", ".join(str(v) for v in offsets) + ",")
+    o.append("};")
+    o.append("")
+    o.append("#endif")
+    with open(args.out, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(o) + "\n")
+    print("glyphs", len(chars), "text bytes", len(flat), "->", args.out)
+
+    if args.preview:
+        from PIL import Image
+        scale = 6
+        rows = [text for _, text in STRINGS]
+        img = Image.new("L", (130, (len(rows) + 3) * 11), 0)
+        for r, text in enumerate(rows):
+            for i, ch in enumerate(text):
+                cell = cells[index[ch]]
+                for y in range(CELL_H):
+                    for x in range(CELL_W):
+                        if cell[y][x]:
+                            img.putpixel((1 + i * CELL_W + x, r * 11 + y), 255)
+        y0 = len(rows) * 11
+        for d, cell in enumerate(big):
+            for y in range(BIG_H):
+                for x in range(BIG_W):
+                    if cell[y][x] and d * (BIG_W + 1) + x < 130:
+                        img.putpixel((d * (BIG_W - 2) + x, y0 + y), 255)
+        img = img.resize((img.width * scale, img.height * scale), Image.NEAREST)
+        img.save(args.preview)
+
+
+if __name__ == "__main__":
+    main()

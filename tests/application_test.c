@@ -211,6 +211,9 @@ void OLED_ShowChar(uint8_t x, uint8_t y, uint8_t c, uint8_t size) {
 void OLED_DrawStringSmall(uint8_t x, uint8_t y, const char *text) {
     assert(x < 128 && y + 8 <= 32 && text && *text);
 }
+void OLED_FillRect(uint8_t x, uint8_t y, uint8_t width, uint8_t height, uint8_t color) {
+    assert(width && height && x + width <= 128 && y + height <= 32 && color <= 1);
+}
 void OLED_DrawPixel(uint8_t x, uint8_t y, uint8_t color) {
     assert(x < 128 && y < 32 && color <= 1);
 }
@@ -223,8 +226,7 @@ void OLED_DrawBitmap(uint8_t x, uint8_t y, uint8_t width, uint8_t height, const 
     volatile uint8_t byte;
     assert(inverted <= 1);
     assert(x + width <= 128 && y + height <= 32);
-    if (record_draws) {
-        assert(draw_count < sizeof draw_log / sizeof draw_log[0]);
+    if (record_draws && draw_count < sizeof draw_log / sizeof draw_log[0]) {
         draw_log[draw_count].x = x;
         draw_log[draw_count].y = y;
         draw_log[draw_count].width = width;
@@ -232,34 +234,6 @@ void OLED_DrawBitmap(uint8_t x, uint8_t y, uint8_t width, uint8_t height, const 
         draw_log[draw_count].bmp = bmp;
         draw_log[draw_count++].inverted = inverted;
     }
-    if (x == 22 && y == 0 && screen == TOP) {
-        assert(width == 32 && height == 32 && selection < 4);
-        assert(bmp == page1_icon[selection] && !inverted);
-    } else if (x == 22 && y == 0) {
-        assert(width == 28 && height == 28);
-        switch (screen) {
-        case PID_MENU:
-        case PID_EDIT:
-            assert(selection < sizeof PID / sizeof PID[0]);
-            assert(bmp == PID[selection]);
-            assert(inverted == (screen == PID_MENU && selection != PID_BACK));
-            break;
-        case TEMP_MENU:
-        case TEMP_EDIT:
-            assert(selection < sizeof TEMP / sizeof TEMP[0]);
-            assert(bmp == TEMP[selection]);
-            assert(inverted == (screen == TEMP_MENU && selection != TEMP_BACK));
-            break;
-        case MODE_MENU:
-            assert(selection < sizeof mode / sizeof mode[0]);
-            assert(bmp == mode[selection]);
-            assert(inverted == (selection != MODE_BACK && selection != settings_get(SET_MODE)));
-            break;
-        default:
-            assert(0);
-        }
-    } else
-        assert(!inverted);
     inverted_draws += inverted;
     for (n = 0; n < (unsigned)width * ((height + 7) / 8); ++n)
         byte = bmp[n];
@@ -294,8 +268,7 @@ static void test_settings(void) {
     settings_load();
     assert(settings_get(SET_TARGET) == 190 && settings_get(SET_MAX) == 350);
     assert(settings_get(SET_MIN) == 0 && settings_get(SET_MODE) == 0);
-    assert(settings_get(SET_KP) == 112 && settings_get(SET_KI) == 4 &&
-           settings_get(SET_KD) == 160);
+    assert(settings_get(SET_KP) == 112 && settings_get(SET_KI) == 4 && settings_get(SET_KD) == 160);
     assert(settings_get(SET_CAL) == 1000);
     assert(settings_dirty() == 15);
     seed(300, 350, 1);
@@ -727,265 +700,30 @@ static void expect_draw(unsigned n, uint8_t x, uint8_t y, uint8_t width, uint8_t
            draw_log[n].inverted == inverted);
 }
 
-/* Exact ordered bitmap calls for the 128x32 layout; text labels are mocked out.
- * The OLED suite separately verifies the pixels produced by these calls. */
-static void test_menu_rendering(void) {
-    unsigned active_mode, profile, item, n, next, digits, tabs, divisor;
-    uint16_t value;
-    uint16_t before[SET_COUNT];
-    const uint8_t *icon;
-    uint8_t editing, inverted;
-    for (profile = 0; profile < 2; ++profile) {
-        seed(300, 350, 0);
-        values[SET_KP] = profile ? 1000 : 0;
-        values[SET_KI] = profile ? 987 : 20;
-        values[SET_KD] = profile ? 654 : 30;
-        for (active_mode = 0; active_mode < 2; ++active_mode) {
-            values[SET_MODE] = active_mode;
-            memcpy(before, values, sizeof before);
-            for (screen = TOP; screen <= TEMP_EDIT; ++screen) {
-                editing = screen == PID_EDIT || screen == TEMP_EDIT;
-                tabs = screen == MODE_MENU ? 3 : 4;
-                for (item = 0; item < tabs; ++item) {
-                    selection = item;
-                    draw_count = 0;
-                    record_draws = 1;
-                    ui_render(0);
-                    record_draws = 0;
-                    expect_draw(0, 109, 4, 17, 24, editing ? page1_arrrb : page1_arrrw, 0);
-                    expect_draw(1, 2, 4, 17, 24, editing ? page1_arrlb : page1_arrlw, 0);
-                    if (screen == TOP) {
-                        expect_draw(2, 22, 0, 32, 32, page1_icon[item], 0);
-                        assert(draw_count == 3);
-                        continue;
-                    }
-                    digits = 0;
-                    value = before[SET_TARGET];
-                    if (screen == PID_MENU || screen == PID_EDIT) {
-                        icon = PID[item];
-                        inverted = !editing && item != PID_BACK;
-                        if (editing) {
-                            digits = 4;
-                            if (item < PID_BACK)
-                                value = before[SET_KP + item];
-                        }
-                    } else if (screen == TEMP_MENU || screen == TEMP_EDIT) {
-                        icon = TEMP[item];
-                        inverted = !editing && item != TEMP_BACK;
-                        if (editing) {
-                            digits = item == TEMP_CAL ? 4 : 3;
-                            if (item < TEMP_BACK)
-                                value = before[temp_fields[item]];
-                        }
-                    } else {
-                        icon = mode[item];
-                        inverted = item != MODE_BACK && item != active_mode;
-                    }
-                    expect_draw(2, 22, 0, 28, 28, icon, inverted);
-                    next = 3;
-                    /* Digits are drawn least significant first, right to left. */
-                    divisor = 1;
-                    for (n = 0; n < digits; ++n) {
-                        expect_draw(next++, 53 + 8 * (digits - 1 - n), 16, 8, 12,
-                                    SMALLNUM[value / divisor % 10], 0);
-                        divisor *= 10;
-                    }
-                    for (n = 0; n < tabs; ++n)
-                        expect_draw(next++, 22 + 72 / (tabs - 1) * n, 28, 12, 4,
-                                    n == item ? tab2 : tab, 0);
-                    assert(draw_count == next);
-                    assert(screen >= PID_MENU && selection == item);
-                    assert(!memcmp(before, values, sizeof before));
-                }
-            }
-        }
-    }
-}
-
-static void test_ui(void) {
-    unsigned menu, item, n;
-    static const uint8_t menus[] = {PID_MENU, TEMP_MENU, MODE_MENU};
-    static const struct {
-        uint8_t screen, item;
-        Setting field;
-    } edit_cases[] = {{PID_EDIT, PID_KP, SET_KP},
-                      {PID_EDIT, PID_KI, SET_KI},
-                      {PID_EDIT, PID_KD, SET_KD},
-                      {TEMP_EDIT, TEMP_MAX, SET_MAX},
-                      {TEMP_EDIT, TEMP_MIN, SET_MIN},
-                      {TEMP_EDIT, TEMP_CAL, SET_CAL}};
-    seed(300, 350, 1);
-    for (item = PID_KP; item <= PID_BACK; ++item) {
-        selection = item;
-        screen = PID_MENU;
-        inverted_draws = 0;
-        ui_render(0);
-        assert(inverted_draws == (item != PID_BACK));
-        screen = PID_EDIT;
-        inverted_draws = 0;
-        ui_render(0);
-        assert(!inverted_draws);
-    }
-    for (item = TEMP_MAX; item <= TEMP_BACK; ++item) {
-        selection = item;
-        screen = TEMP_MENU;
-        draws = inverted_draws = 0;
-        ui_render(0);
-        assert(draws == 7 && inverted_draws == (item != TEMP_BACK)); // 2 arrows, icon, 4 tabs.
-        if (item != TEMP_BACK) {
-            ui_input(BUTTON_EVENT_BOTH_TAP);
-            assert(screen == TEMP_EDIT && selection == item);
-            draws = inverted_draws = 0;
-            ui_render(0);
-            assert(draws == (item == TEMP_CAL ? 11u : 10u) && !inverted_draws); // Plus digits.
-            ui_input(BUTTON_EVENT_BOTH_TAP);
-            assert(screen == TEMP_MENU && selection == item);
-            inverted_draws = 0;
-            ui_render(0);
-            assert(inverted_draws == 1);
-        } else {
-            ui_input(BUTTON_EVENT_BOTH_TAP);
-            assert(screen == TOP && selection == TOP_TEMP);
-        }
-    }
-    for (n = MODE_NORMAL; n <= MODE_GRAPH; ++n) {
-        settings_edit(SET_MODE, n == MODE_NORMAL ? -1 : 1);
-        assert(settings_get(SET_MODE) == n);
-        screen = MODE_MENU;
-        for (item = MODE_NORMAL; item <= MODE_BACK; ++item) {
-            selection = item;
-            draws = inverted_draws = 0;
-            ui_render(0);
-            assert(draws == 6 && inverted_draws == (item != MODE_BACK && item != n));
-        }
-        ui_input(BUTTON_EVENT_BOTH_TAP);
-        assert(screen == TOP && selection == TOP_MODE && settings_get(SET_MODE) == n);
-    }
-    seed(300, 350, 1);
-    screen = HOME;
-    ui_input(BUTTON_EVENT_BOTH_TAP);
-    assert(realtime_enabled());
-    ui_input(BUTTON_EVENT_BOTH_HOLD);
-    assert(screen == TOP && selection == 0 && !realtime_enabled());
-    ui_input(BUTTON_EVENT_RIGHT_RELEASE);
-    assert(selection == 3);
-    ui_input(BUTTON_EVENT_BOTH_TAP);
-    assert(ui_home());
-    ui_render(1); // Old icon[-1] path.
-    for (menu = 0; menu < 3; ++menu) {
-        ui_input(BUTTON_EVENT_BOTH_HOLD);
-        for (n = 0; n < menu; ++n)
-            ui_input(BUTTON_EVENT_LEFT_RELEASE);
-        ui_input(BUTTON_EVENT_BOTH_TAP);
-        assert(screen == menus[menu] && selection == 0);
-        for (item = 0; item < (menu == 2 ? 2u : 3u); ++item) {
-            ui_render(0);
-            ui_input(BUTTON_EVENT_BOTH_TAP);
-            ui_render(0);
-            if (menu != 2) {
-                ui_input(BUTTON_STATE_LEFT_HELD);
-                ui_input(BUTTON_STATE_RIGHT_HELD);
-                ui_render(0);
-                ui_input(BUTTON_EVENT_BOTH_TAP);
-                assert(selection == item);
-            } else
-                assert(settings_get(SET_MODE) == item);
-            ui_input(BUTTON_EVENT_LEFT_RELEASE);
-        }
-        ui_render(0);
-        ui_input(BUTTON_EVENT_LEFT_RELEASE);
-        assert(selection == 0);
-        ui_input(BUTTON_EVENT_RIGHT_RELEASE);
-        assert(selection == (menu == 2 ? 2 : 3));
-        ui_input(BUTTON_EVENT_BOTH_TAP);
-        assert(screen == TOP && selection == menu);
-        ui_input(BUTTON_EVENT_BOTH_HOLD);
-        assert(ui_home());
-        ui_render(0);
-    }
-    ui_input(BUTTON_EVENT_BOTH_HOLD);
-    ui_input(BUTTON_EVENT_BOTH_TAP);
-    ui_input(BUTTON_EVENT_LEFT_RELEASE);
-    ui_input(BUTTON_EVENT_BOTH_TAP);
-    assert(screen == PID_EDIT);
-    ui_input(BUTTON_EVENT_BOTH_HOLD);
-    assert(screen == PID_MENU && selection == 0);
-    ui_input(BUTTON_EVENT_BOTH_HOLD);
-    assert(screen == TOP);
-    ui_input(BUTTON_EVENT_BOTH_HOLD);
-    assert(ui_home());
-    screen = TEMP_EDIT;
-    selection = TEMP_MIN;
-    ui_input(BUTTON_EVENT_BOTH_TAP);
-    assert(screen == TEMP_MENU && selection == TEMP_MIN);
-    ui_input(BUTTON_EVENT_BOTH_TAP);
-    ui_input(BUTTON_EVENT_BOTH_HOLD | BUTTON_EVENT_BOTH_TAP);
-    assert(screen == TEMP_MENU && selection == TEMP_MAX);
-    ui_input(BUTTON_EVENT_BOTH_HOLD);
-    assert(screen == TOP && selection == TOP_TEMP);
-    ui_input(BUTTON_EVENT_BOTH_HOLD);
-    assert(ui_home());
-    for (n = 0; n < sizeof edit_cases / sizeof edit_cases[0]; ++n) {
-        uint16_t before[SET_COUNT];
-        seed(300, 350, 1);
-        memcpy(before, values, sizeof before);
-        screen = edit_cases[n].screen;
-        selection = edit_cases[n].item;
-        assert(selected_setting() == edit_cases[n].field);
-        ui_input(BUTTON_EVENT_RIGHT_RELEASE);
-        for (item = 0; item < SET_COUNT; ++item)
-            assert(values[item] == before[item] - (item == (unsigned)edit_cases[n].field));
-        ui_input(BUTTON_STATE_LEFT_HELD);
-        assert(!memcmp(before, values, sizeof before));
-        ui_input(BUTTON_EVENT_BOTH_TAP);
-        assert(screen == (edit_cases[n].screen == PID_EDIT ? PID_MENU : TEMP_MENU) &&
-               selection == edit_cases[n].item);
-        ui_input(BUTTON_EVENT_BOTH_TAP);
-        assert(screen == edit_cases[n].screen && selection == edit_cases[n].item);
-        ui_input(BUTTON_EVENT_BOTH_HOLD | BUTTON_EVENT_BOTH_TAP);
-        assert(screen == (edit_cases[n].screen == PID_EDIT ? PID_MENU : TEMP_MENU) &&
-               selection == 0);
-        ui_input(BUTTON_EVENT_BOTH_HOLD | BUTTON_EVENT_BOTH_TAP);
-        assert(screen == TOP &&
-               selection == (edit_cases[n].screen == PID_EDIT ? TOP_PID : TOP_TEMP));
-    }
-    /* Invalid table indices are checked without rendering invalid asset indices. */
-    for (menu = 0; menu < 3; ++menu) {
-        for (item = (menu == 0   ? TOP_BACK
-                     : menu == 1 ? PID_BACK
-                                 : TEMP_BACK) +
-                    1;
-             item <= UINT8_MAX; ++item) {
-            screen = menu == 0 ? TOP : menus[menu - 1];
-            selection = item;
-            ui_input(BUTTON_EVENT_BOTH_TAP);
-            assert(screen == (menu == 0 ? TOP : menus[menu - 1]) && selection == item);
-        }
-    }
-    for (menu = 0; menu <= TEMP_EDIT; ++menu) {
-        screen = menu;
-        for (item = 0; item <= UINT8_MAX; ++item) {
-            selection = item;
-            if ((screen == PID_EDIT && item < PID_BACK) ||
-                (screen == TEMP_EDIT && item < TEMP_BACK))
-                continue;
-            assert(selected_setting() == SET_TARGET);
-        }
-    }
-    for (n = 0; n < 2; ++n) {
-        screen = TOP;
-        selection = TOP_BACK;
-        realtime_enable(1);
-        ui_input(n ? BUTTON_EVENT_BOTH_HOLD | BUTTON_EVENT_BOTH_TAP : BUTTON_EVENT_BOTH_TAP);
-        assert(ui_home() && !realtime_enabled() && !heat);
-    }
-    screen = HOME;
+/* Rendering of the Ukrainian list UI: layout anchors, inversion and bounds.
+ * The mocks assert every bitmap, rectangle, line and pixel stays on the
+ * 128x32 panel; the OLED suite verifies the pixels these calls produce. */
+static void test_rendering(void) {
+    unsigned mode, on, n, len;
+    static const uint16_t temps[] = {0, 7, 24, 99, 187, 249, 250, 260, 359, 479};
     seed(250, 350, 100);
-    settings_edit(SET_MODE, 1);
-    /* The graph is 30 pixels tall: (300 - 100) * 30 / (350 - 100) = 24. */
+    screen = HOME;
+    for (mode = 0; mode < 2; ++mode)
+        for (on = 0; on < 2; ++on)
+            for (n = 0; n < sizeof temps / sizeof temps[0]; ++n) {
+                values[SET_MODE] = mode;
+                realtime_enable(on);
+                set_temperature(temps[n]);
+                voltage_centivolts = n * 1111u;
+                ui_render(n & 1);
+            }
+    realtime_enable(0);
+
+    /* Graph history uses the 30-pixel plot height. */
+    values[SET_MODE] = 1;
     set_temperature(300);
     ui_render(1);
-    assert(history[100] == 24);
+    assert(history[100] == 24); /* (300 - 100) * 30 / (350 - 100) */
     set_temperature(100);
     ui_render(0);
     assert(history[100] == 24);
@@ -997,22 +735,199 @@ static void test_ui(void) {
     values[SET_MAX] = values[SET_MIN];
     ui_render(1);
     assert(history[100] == 0);
+    seed(250, 350, 100);
+
+    /* Home: large digits right-aligned in the left panel, no leading zeros. */
     values[SET_MODE] = 0;
-    voltage_centivolts = 9990;
+    set_temperature(187);
+    draw_count = 0;
+    record_draws = 1;
     ui_render(0);
+    record_draws = 0;
+    expect_draw(0, 30, 0, UI_BIG_W, UI_BIG_H, ui_big_digits[7], 0);
+    expect_draw(1, 15, 0, UI_BIG_W, UI_BIG_H, ui_big_digits[8], 0);
+    expect_draw(2, 0, 0, UI_BIG_W, UI_BIG_H, ui_big_digits[1], 0);
+    set_temperature(24);
+    draw_count = 0;
+    record_draws = 1;
+    ui_render(0);
+    record_draws = 0;
+    expect_draw(0, 30, 0, UI_BIG_W, UI_BIG_H, ui_big_digits[4], 0);
+    expect_draw(1, 15, 0, UI_BIG_W, UI_BIG_H, ui_big_digits[2], 0);
+    assert(draw_log[2].width != UI_BIG_W);
+
+    /* The state banner is inverted only while heating towards the target. */
+    realtime_enable(1);
+    set_temperature(200);
+    inverted_draws = 0;
+    ui_render(0);
+    assert(inverted_draws == text_length(TXT_HEAT));
+    set_temperature(248);
+    inverted_draws = 0;
+    ui_render(0);
+    assert(!inverted_draws);
+    realtime_enable(0);
+    inverted_draws = 0;
+    ui_render(0);
+    assert(!inverted_draws);
+
+    /* Menu: the selected row is inverted, label and value together. */
+    screen = MENU;
+    top = 0;
+    select_item(ITEM_KP);
+    inverted_draws = draws = 0;
+    ui_render(0);
+    len = format_item(ITEM_KP);
+    assert(inverted_draws == text_length(TXT_KP) + len);
+    /* Editing inverts only the value. */
+    screen = EDIT;
+    inverted_draws = 0;
+    ui_render(0);
+    assert(inverted_draws == len);
+    /* Every row renders inside the panel at every scroll position. */
+    screen = MENU;
+    for (n = 0; n < 2 * ITEM_COUNT; ++n) {
+        ui_input(BUTTON_EVENT_LEFT_RELEASE);
+        assert(selection >= top && selection < top + ROWS && top + ROWS <= ITEM_COUNT);
+        ui_render(0);
+        screen = EDIT;
+        ui_render(0);
+        screen = MENU;
+    }
+    /* Value formats. */
+    values[SET_CAL] = 864;
+    assert(format_item(ITEM_CAL) == 5 && field[0] == 8 && field[1] == 6 && field[2] == UI_G_DOT &&
+           field[3] == 4 && field[4] == UI_G_PERCENT);
+    values[SET_CAL] = 1300;
+    assert(format_item(ITEM_CAL) == 6 && field[3] == UI_G_DOT);
+    values[SET_MAX] = 350;
+    assert(format_item(ITEM_MAX) == 4 && field[3] == UI_G_DEGREE);
+    values[SET_KI] = 0;
+    assert(format_item(ITEM_KI) == 1 && field[0] == 0);
+    values[SET_MODE] = 1;
+    assert(format_item(ITEM_MODE) == text_length(TXT_GRAPH));
+    assert(!format_item(ITEM_EXIT));
+    seed(250, 350, 100);
+
+    /* Fault screen: two centred lines and nothing inverted. */
+    draws = inverted_draws = 0;
     ui_fault();
-    assert(displays > 20 && draws > 100);
+    assert(draws == text_length(TXT_FAULT1) + text_length(TXT_FAULT2) && !inverted_draws);
+    screen = HOME;
+}
+
+static void test_ui(void) {
+    unsigned n, item;
+    uint16_t before[SET_COUNT];
+    static const struct {
+        uint8_t item;
+        Setting field;
+    } edit_cases[] = {{ITEM_KP, SET_KP},   {ITEM_KI, SET_KI},   {ITEM_KD, SET_KD},
+                      {ITEM_MAX, SET_MAX}, {ITEM_MIN, SET_MIN}, {ITEM_CAL, SET_CAL}};
+    reset_realtime();
     seed(300, 350, 1);
-    for (n = 0; n < 5000; ++n) {
+
+    /* Home: LEFT raises and RIGHT lowers the target; both toggle heating. */
+    screen = HOME;
+    ui_input(BUTTON_EVENT_LEFT_RELEASE);
+    assert(settings_get(SET_TARGET) == 301);
+    ui_input(BUTTON_STATE_RIGHT_HELD);
+    assert(settings_get(SET_TARGET) == 300);
+    ui_input(BUTTON_EVENT_BOTH_TAP);
+    assert(realtime_enabled());
+    ui_input(BUTTON_EVENT_BOTH_TAP);
+    assert(!realtime_enabled());
+
+    /* Holding both opens the menu at the top and switches heating off. */
+    realtime_enable(1);
+    top = 5;
+    ui_input(BUTTON_EVENT_BOTH_HOLD);
+    assert(screen == MENU && selection == ITEM_KP && top == 0 && !realtime_enabled() && !heat);
+    assert(!ui_home());
+
+    /* LEFT moves down, RIGHT up, both wrap and keep the cursor visible. */
+    for (n = 0; n < ITEM_COUNT; ++n) {
+        assert(selection == n && selection >= top && selection < top + ROWS);
+        ui_input(BUTTON_EVENT_LEFT_RELEASE);
+    }
+    assert(selection == ITEM_KP && top == 0);
+    ui_input(BUTTON_EVENT_RIGHT_RELEASE);
+    assert(selection == ITEM_EXIT && top == ITEM_COUNT - ROWS);
+    ui_input(BUTTON_EVENT_RIGHT_RELEASE);
+    assert(selection == ITEM_MODE && top == ITEM_COUNT - ROWS);
+
+    /* Each editable row edits exactly its own setting. */
+    for (n = 0; n < sizeof edit_cases / sizeof edit_cases[0]; ++n) {
+        seed(300, 350, 1);
+        screen = MENU;
+        select_item(edit_cases[n].item);
+        ui_input(BUTTON_EVENT_BOTH_TAP);
+        assert(screen == EDIT && selection == edit_cases[n].item);
+        memcpy(before, values, sizeof before);
+        ui_input(BUTTON_EVENT_RIGHT_RELEASE);
+        for (item = 0; item < SET_COUNT; ++item)
+            assert(values[item] == before[item] - (item == (unsigned)edit_cases[n].field));
+        ui_input(BUTTON_STATE_LEFT_HELD);
+        assert(!memcmp(before, values, sizeof before));
+        ui_input(BUTTON_EVENT_BOTH_TAP);
+        assert(screen == MENU && selection == edit_cases[n].item);
+    }
+
+    /* Display toggles in place; Exit and a long press return home. */
+    seed(300, 350, 1);
+    screen = MENU;
+    select_item(ITEM_MODE);
+    ui_input(BUTTON_EVENT_BOTH_TAP);
+    assert(screen == MENU && settings_get(SET_MODE) == 1);
+    ui_input(BUTTON_EVENT_BOTH_TAP);
+    assert(screen == MENU && settings_get(SET_MODE) == 0);
+    select_item(ITEM_EXIT);
+    memcpy(before, values, sizeof before);
+    ui_input(BUTTON_EVENT_BOTH_TAP);
+    assert(ui_home() && !realtime_enabled() && !memcmp(before, values, sizeof before));
+    ui_input(BUTTON_EVENT_BOTH_HOLD);
+    ui_input(BUTTON_EVENT_BOTH_TAP);
+    assert(screen == EDIT && selection == ITEM_KP);
+    ui_input(BUTTON_EVENT_BOTH_HOLD | BUTTON_EVENT_BOTH_TAP);
+    assert(ui_home());
+    ui_input(BUTTON_EVENT_BOTH_HOLD);
+    ui_input(BUTTON_EVENT_BOTH_HOLD | BUTTON_EVENT_BOTH_TAP);
+    assert(ui_home());
+
+    /* An out-of-range cursor never edits or opens anything. */
+    seed(300, 350, 1);
+    memcpy(before, values, sizeof before);
+    for (n = ITEM_COUNT; n <= UINT8_MAX; ++n) {
+        screen = EDIT;
+        selection = n;
+        ui_input(BUTTON_EVENT_LEFT_RELEASE);
+        assert(!memcmp(before, values, sizeof before));
+        ui_input(BUTTON_EVENT_BOTH_TAP);
+        assert(screen == MENU);
+        selection = n;
+        ui_input(BUTTON_EVENT_BOTH_TAP);
+        assert(screen == MENU && selection == n);
+    }
+
+    /* Random gestures keep the state machine and settings within range. */
+    seed(300, 350, 1);
+    screen = HOME;
+    selection = top = 0;
+    for (n = 0; n < 20000; ++n) {
         static const uint8_t gestures[] = {BUTTON_EVENT_LEFT_RELEASE, BUTTON_EVENT_RIGHT_RELEASE,
                                            BUTTON_EVENT_BOTH_TAP,     BUTTON_EVENT_BOTH_HOLD,
                                            BUTTON_STATE_LEFT_HELD,    BUTTON_STATE_RIGHT_HELD};
         ui_input(gestures[(n * 17u + n / 7) % 6]);
-        ui_render(n % 10 == 0);
-        assert(settings_get(SET_MIN) < settings_get(SET_MAX));
-        assert(settings_get(SET_TARGET) >= settings_get(SET_MIN));
-        assert(settings_get(SET_TARGET) <= settings_get(SET_MAX));
+        assert(screen <= EDIT && selection < ITEM_COUNT);
+        assert(selection >= top && selection < top + ROWS);
+        for (item = 0; item < SET_COUNT; ++item)
+            assert(values[item] >= descriptors[item].min && values[item] <= descriptors[item].max);
+        if (n % 97 == 0)
+            ui_render(n & 1);
     }
+    screen = HOME;
+    realtime_enable(0);
+    reset_realtime();
 }
 
 static void test_release_persistence(void) {
@@ -1058,18 +973,18 @@ static void test_release_persistence(void) {
         buttons_tick(3);
     keys = run_home();
     assert(keys == (BUTTON_EVENT_LEFT_RELEASE | BUTTON_EVENT_BOTH_HOLD));
-    assert(screen == TOP && rendered_screen == HOME && settings_dirty());
+    assert(screen == MENU && rendered_screen == HOME && settings_dirty());
     run_persistence(keys);
     assert(settings_dirty());
     buttons_tick(0);
     keys = run_settings();
-    assert(keys == BUTTON_EVENT_ALL_RELEASED && rendered_screen == TOP);
+    assert(keys == BUTTON_EVENT_ALL_RELEASED && rendered_screen == MENU);
     run_persistence(keys);
     assert(!settings_dirty() && settings_get(SET_TARGET) == 302);
 
     /* Settings input precedes rendering; a release-created edit is committed. */
-    screen = PID_EDIT;
-    selection = PID_KI;
+    screen = EDIT;
+    select_item(ITEM_KI);
     buttons_tick(2);
     buttons_tick(0);
     keys = run_settings();
@@ -1094,8 +1009,8 @@ static void test_release_persistence(void) {
 
     /* A settings-to-home transition forwards its release, not a second take. */
     settings_edit(SET_MODE, 1);
-    screen = TOP;
-    selection = TOP_BACK;
+    screen = MENU;
+    select_item(ITEM_EXIT);
     buttons_tick(3);
     buttons_tick(0);
     keys = run_settings();
@@ -1113,7 +1028,7 @@ static void test_release_persistence(void) {
     keys = run_home();
     assert(keys ==
            (BUTTON_EVENT_LEFT_RELEASE | BUTTON_EVENT_BOTH_HOLD | BUTTON_EVENT_ALL_RELEASED));
-    assert(screen == TOP && rendered_screen == HOME && settings_dirty());
+    assert(screen == MENU && rendered_screen == HOME && settings_dirty());
     run_persistence(keys);
     assert(!settings_dirty() && settings_get(SET_TARGET) == 303);
 
@@ -1158,7 +1073,7 @@ int main(void) {
     test_buttons();
     test_realtime();
     test_measurements();
-    test_menu_rendering();
+    test_rendering();
     test_ui();
     test_release_persistence();
     test_pipeline();
