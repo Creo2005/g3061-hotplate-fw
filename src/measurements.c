@@ -16,6 +16,9 @@
 /* Highest code a 12-bit ADC can return. */
 #define ADC_MAX_COUNT 4095u
 
+/* A single reading at or above this shuts the heater down for good. */
+#define TEMPERATURE_CUTOFF 360u
+
 /* The bandgap reads BGV_mV * 4096 / Vcc, so its count falls as the rail rises.
  * Retain the existing ADC acceptance window; its physical rail range depends
  * on calibration. It also bounds the voltage product inside uint32_t. */
@@ -63,24 +66,27 @@ uint8_t measurements_sample(void) {
 
     reference = get_adc(vcc_channel);
     supply = get_adc(vol_channel);
-    raw_temperature = get_adc(tem_channel);
+    raw_temperature = temperature_from_adc(get_adc(tem_channel));
 
-    /* The shutdown test uses the raw reading. */
+    /* The shutdown test uses the raw reading. An open or shorted sensor reads
+     * TEMPERATURE_INVALID; averaging it in would push the mean past 32767,
+     * which the controller sees as a negative temperature and heats at full
+     * power. */
     if (reference < REFERENCE_MIN_COUNT || reference > REFERENCE_MAX_COUNT ||
-        supply > ADC_MAX_COUNT) {
+        supply > ADC_MAX_COUNT || raw_temperature == TEMPERATURE_INVALID ||
+        raw_temperature >= TEMPERATURE_CUTOFF) {
         realtime_fault();
         return 0;
     }
 
     /* Prime from the first good reading instead of ramping up from zero. */
     if (!primed) {
-        temperature_sum =
-            (uint32_t)temperature_from_adc(raw_temperature) * MEASUREMENT_SAMPLE_COUNT;
+        temperature_sum = (uint32_t)raw_temperature * MEASUREMENT_SAMPLE_COUNT;
         reference_sum = (uint32_t)reference * MEASUREMENT_SAMPLE_COUNT;
         supply_sum = (uint32_t)supply * MEASUREMENT_SAMPLE_COUNT;
         primed = 1;
     } else {
-        average_add(&temperature_sum, temperature_from_adc(raw_temperature));
+        average_add(&temperature_sum, raw_temperature);
         average_add(&reference_sum, reference);
         average_add(&supply_sum, supply);
     }
