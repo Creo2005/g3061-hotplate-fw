@@ -265,6 +265,29 @@ void OLED_DrawLine(uint8_t x1, uint8_t y1, uint8_t x2, uint8_t y2, uint8_t color
     }
 }
 
+void OLED_FillRect(uint8_t x0, uint8_t y0, uint8_t w, uint8_t h, uint8_t color) {
+    uint8_t page, col, top, bottom, mask;
+    __xdata uint8_t *dest;
+    if (x0 >= OLED_WIDTH || y0 >= OLED_HEIGHT || !w || !h)
+        return;
+    if (w > OLED_WIDTH - x0)
+        w = OLED_WIDTH - x0;
+    if (h > OLED_HEIGHT - y0)
+        h = OLED_HEIGHT - y0;
+    bottom = y0 + h - 1;
+    for (page = y0 >> 3; page <= bottom >> 3; ++page) {
+        top = page * 8;
+        mask = 0xFF;
+        if (y0 > top)
+            mask &= (uint8_t)(0xFF << (y0 - top));
+        if (bottom < top + 7)
+            mask &= (uint8_t)(0xFF >> (top + 7 - bottom));
+        dest = &oled_buffer[(uint16_t)page * OLED_WIDTH + x0];
+        for (col = 0; col < w; ++col, ++dest)
+            *dest = color ? (uint8_t)(*dest | mask) : (uint8_t)(*dest & (uint8_t)~mask);
+    }
+}
+
 void OLED_display(void) {
     uint8_t page, column;
     const __xdata uint8_t *data = oled_buffer;

@@ -36,6 +36,8 @@ void OLED_ShowChar(uint8_t x, uint8_t y, uint8_t chr, uint8_t sizey);
 /* Native 6x8 text from code memory, with bottom clipping.
  * Stops before a partial glyph at the right edge; unsupported font indices draw a space. */
 void OLED_DrawStringSmall(uint8_t x, uint8_t y, const __code char *text);
+/* Set (color 1) or clear (color 0) a rectangle, clipped at right/bottom. */
+void OLED_FillRect(uint8_t x0, uint8_t y0, uint8_t w, uint8_t h, uint8_t color);
 /* Pixel coordinates and dimensions; arbitrary y and partial heights supported.
  * Source is page-major, bit 0 at top, xsize * ceil(ysize/8) bytes.
  * Clips right/bottom, retaining source stride. Pixels outside the rectangle are preserved.
