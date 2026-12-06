@@ -9,7 +9,7 @@
 enum { HOME, TOP, PID_MENU, TEMP_MENU, MODE_MENU, PID_EDIT, TEMP_EDIT };
 enum { TOP_PID, TOP_TEMP, TOP_MODE, TOP_BACK };
 enum { PID_KP, PID_KI, PID_KD, PID_BACK };
-enum { TEMP_MAX, TEMP_MIN, TEMP_BACK };
+enum { TEMP_MAX, TEMP_MIN, TEMP_CAL, TEMP_BACK };
 enum { MODE_NORMAL, MODE_GRAPH, MODE_BACK };
 typedef struct {
     uint8_t screen, selection;
@@ -17,7 +17,7 @@ typedef struct {
 static const __code MenuDestination top_destinations[] = {
     {PID_MENU, PID_KP}, {TEMP_MENU, TEMP_MAX}, {MODE_MENU, MODE_NORMAL}};
 static const __code uint8_t pid_fields[] = {SET_KP, SET_KI, SET_KD};
-static const __code uint8_t temp_fields[] = {SET_MAX, SET_MIN};
+static const __code uint8_t temp_fields[] = {SET_MAX, SET_MIN, SET_CAL};
 typedef struct {
     uint8_t last_item, editor_screen;
 } EditMenu;
@@ -25,7 +25,7 @@ static const __code EditMenu pid_menu = {PID_BACK, PID_EDIT};
 static const __code EditMenu temp_menu = {TEMP_BACK, TEMP_EDIT};
 static const __code char top_labels[][8] = {"PID", "Temp", "Display", "Back"};
 static const __code char pid_labels[][7] = {"P gain", "I gain", "D gain", "Back"};
-static const __code char temp_labels[][9] = {"Max temp", "Min temp", "Back"};
+static const __code char temp_labels[][9] = {"Max temp", "Min temp", "Calibr.", "Back"};
 static const __code char mode_labels[][7] = {"Normal", "Graph", "Back"};
 static uint8_t screen;
 static uint8_t selection;
@@ -271,7 +271,7 @@ static void render_settings(void) {
         icon = TEMP[selection];
         label = temp_labels[selection];
         inverted = !editing && selection != TEMP_BACK;
-        digits = 3;
+        digits = selection == TEMP_CAL ? 4 : 3;
         count = TEMP_BACK + 1;
         break;
     case MODE_MENU:

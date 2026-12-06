@@ -17,11 +17,14 @@ static const __code SettingDescriptor descriptors[SET_COUNT] = {
     {0x0400, 200, 350, 350}, /* Maximum temperature */
     {0x0404, 0, 200, 0},     /* Minimum temperature */
     {0x0600, 0, 1, 0},       /* Display mode */
+    /* Temperature scale around 25 C, in thousandths. Shares the limits'
+     * sector, so it is rewritten after the erase done for SET_MAX. */
+    {0x0408, 700, 1300, 1000}, /* Calibration */
 };
 
 static uint16_t values[SET_COUNT];
 static uint8_t dirty;
-static const __code uint8_t groups[SET_COUNT] = {1, 2, 2, 2, 4, 4, 8};
+static const __code uint8_t groups[SET_COUNT] = {1, 2, 2, 2, 4, 4, 8, 4};
 
 static void clamp_target(void) {
     uint16_t old = values[SET_TARGET];

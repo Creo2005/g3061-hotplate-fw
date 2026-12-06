@@ -3,6 +3,7 @@
 #include "temperature.h"
 #include "voltage.h"
 #include "measurements.h"
+#include "settings.h"
 #include "realtime.h"
 
 #if MEASUREMENT_SAMPLE_COUNT != 30 || SUPPLY_VOLTAGE_SCALE != 20 || \
@@ -36,6 +37,20 @@ static uint32_t vref_adc_scaled;
 static uint32_t temperature_sum, reference_sum, supply_sum;
 static uint16_t voltage_centivolts;
 static uint8_t primed;
+
+/* Calibration pivots on room temperature, where the sensor and the plate
+ * surface agree; only the rise above it is scaled. */
+#define CALIBRATION_PIVOT 25
+
+/* Scale the rise above the pivot by SET_CAL thousandths, rounding half away
+ * from zero. Readings are at most 479 C and the scale at most 1300, so the
+ * product stays under 600000. */
+static uint16_t calibrated(uint16_t raw) {
+    int32_t scaled = ((int32_t)raw - CALIBRATION_PIVOT) * (int32_t)settings_get(SET_CAL);
+    int32_t result = scaled >= 0 ? (scaled + 500) / 1000 : -((500 - scaled) / 1000);
+    result += CALIBRATION_PIVOT;
+    return result < 0 ? 0 : (uint16_t)result;
+}
 
 /* The mean currently held in an accumulator. */
 static uint16_t average_value(uint32_t sum) {
@@ -78,6 +93,10 @@ uint8_t measurements_sample(void) {
         realtime_fault();
         return 0;
     }
+
+    /* The cutoff above protects the heater, so it uses the sensor's own
+     * reading; display and control use the calibrated plate temperature. */
+    raw_temperature = calibrated(raw_temperature);
 
     /* Prime from the first good reading instead of ramping up from zero. */
     if (!primed) {
