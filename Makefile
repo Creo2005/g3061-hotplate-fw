@@ -136,7 +136,7 @@ preview: tests/ui_preview.c $(SRC_DIR)/profile.c $(SRC_DIR)/ui.c $(SRC_DIR)/ui_f
 	mkdir -p $(BUILD)/preview
 	$(HOST_CC) $(HOST_FLAGS) -I$(HAL_DIR)/include tests/ui_preview.c -o $(BUILD)/ui_preview
 	"$(BUILD)/ui_preview"
-	python3 tools/preview_png.py $(BUILD)/preview
+	python3 tools/preview_png.py $(BUILD)/preview $(BUILD)/preview/screens.png docs/screens
 
 format:
 	$(CLANG_FORMAT) --style=file -i $(FORMAT_FILES)

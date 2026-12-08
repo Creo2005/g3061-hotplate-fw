@@ -178,8 +178,28 @@ int main(void) {
     frame("15_profile2_ready");
     values[SET_PROFILE] = 0;
 
+    values[SET_CAL] = 980;
+    values[SET_OFFSET] = SETTING_OFFSET_ZERO - 5;
+    ui_input(BUTTON_EVENT_BOTH_HOLD);
+    for (n = 0; n < 6; ++n)
+        ui_input(BUTTON_EVENT_LEFT_RELEASE);
+    frame("16_menu_calibration");
+    ui_input(BUTTON_EVENT_BOTH_TAP);
+    frame("17_edit_calibration");
+    ui_input(BUTTON_EVENT_BOTH_HOLD);
+    ui_input(BUTTON_EVENT_LEFT_RELEASE);
+    ui_input(BUTTON_EVENT_BOTH_TAP);
+    for (n = 0; n < 7; ++n)
+        ui_input(BUTTON_EVENT_LEFT_RELEASE);
+    frame("18_edit_offset");
+    ui_input(BUTTON_EVENT_BOTH_TAP);
+    frame("19_saved");
+    ui_input(BUTTON_EVENT_BOTH_HOLD);
+
     ui_fault(REALTIME_FAULT_SENSOR);
-    save("16_fault_sensor");
+    save("20_fault_sensor");
+    ui_fault(REALTIME_FAULT_HEATING);
+    save("21_fault_heating");
     puts("preview frames written to build/preview");
     return 0;
 }

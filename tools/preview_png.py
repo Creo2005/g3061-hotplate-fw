@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Turn build/preview/*.pbm (from `make preview`) into an enlarged PNG sheet
-that looks like the blue 128x32 OLED."""
+that looks like the blue 128x32 OLED.
+
+usage: preview_png.py [frames_dir] [sheet.png] [dir_for_single_pngs]"""
 import glob
 import os
 import sys
@@ -29,7 +31,14 @@ def load(path):
 def main():
     folder = sys.argv[1] if len(sys.argv) > 1 else "build/preview"
     out = sys.argv[2] if len(sys.argv) > 2 else os.path.join(folder, "screens.png")
-    frames = [load(p) for p in sorted(glob.glob(os.path.join(folder, "*.pbm")))]
+    paths = sorted(glob.glob(os.path.join(folder, "*.pbm")))
+    frames = [load(p) for p in paths]
+    each = sys.argv[3] if len(sys.argv) > 3 else None
+    if each:  # one PNG per screen, e.g. for the README
+        os.makedirs(each, exist_ok=True)
+        for p, fr in zip(paths, frames):
+            name = os.path.splitext(os.path.basename(p))[0] + ".png"
+            fr.save(os.path.join(each, name), optimize=True)
     cols = 2
     rows = (len(frames) + cols - 1) // cols
     fw, fh = frames[0].size
