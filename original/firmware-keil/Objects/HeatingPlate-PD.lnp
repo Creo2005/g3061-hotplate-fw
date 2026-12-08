@@ -1,0 +1,8 @@
+".\Objects\main.obj",
+".\Objects\timer0.obj",
+".\Objects\ADC.obj",
+".\Objects\oled.obj",
+".\Objects\EEPROM.obj" 
+TO ".\Objects\HeatingPlate-PD" 
+PRINT(".\Listings\HeatingPlate-PD.m51") RAMSIZE(256) 
+DISABLEWARNING (16) 

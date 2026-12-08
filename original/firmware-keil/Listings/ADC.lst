@@ -1,0 +1,100 @@
+C51 COMPILER V9.54   ADC                                                                   09/26/2022 20:11:45 PAGE 1   
+
+
+C51 COMPILER V9.54, COMPILATION OF MODULE ADC
+OBJECT MODULE PLACED IN .\Objects\ADC.obj
+COMPILER INVOKED BY: D:\Keil5 C51\C51\BIN\C51.EXE ADC.c LARGE OPTIMIZE(8,SPEED) BROWSE DEBUG OBJECTEXTEND PRINT(.\Listin
+                    -gs\ADC.lst) TABS(2) OBJECT(.\Objects\ADC.obj)
+
+line level    source
+
+   1          #include "STC8XXXX.H"
+   2          #include <intrins.h>
+   3          
+   4          
+   5          /*
+   6            延时函数，33.1776mhz，1us
+   7            参数：延迟时间
+   8            返回值：无
+   9          */
+  10          void delayus(unsigned int nn)
+  11          {
+  12   1        unsigned int ii;
+  13   1        for(ii=0;ii<nn;ii++)
+  14   1        {
+  15   2          _nop_();
+  16   2          _nop_();
+  17   2          _nop_();
+  18   2        }
+  19   1      }
+  20          /*
+  21            ADC初始化
+  22            参数：
+  23            返回值：
+  24          */
+  25          void adc_init()
+  26          {
+  27   1        ADCCFG = 0x20;
+  28   1        ADC_RES = 0;
+  29   1        ADC_RESL = 0;//清空结果寄存器
+  30   1        delayus(20);
+  31   1      }
+  32          
+  33          /*
+  34            查询ADC值
+  35            参数：ADC通道0~14
+  36            返回值：12位ADC值
+  37          */
+  38          unsigned int get_adc(unsigned int p)
+  39          {
+  40   1        switch(p)
+  41   1        {
+  42   2          case 0 : ADC_CONTR = 0xC0; break;
+  43   2          case 1 : ADC_CONTR = 0xC1; break;
+  44   2          case 2 : ADC_CONTR = 0xC2; break;
+  45   2          case 3 : ADC_CONTR = 0xC3; break;
+  46   2          case 4 : ADC_CONTR = 0xC4; break;
+  47   2          case 5 : ADC_CONTR = 0xC5; break;
+  48   2          case 6 : ADC_CONTR = 0xC6; break;
+  49   2          case 7 : ADC_CONTR = 0xC7; break;
+  50   2          case 8 : ADC_CONTR = 0xC8; break;
+  51   2          case 9 : ADC_CONTR = 0xC9; break;
+  52   2          case 10: ADC_CONTR = 0XCA; break;
+  53   2          case 11: ADC_CONTR = 0xCB; break;
+  54   2          case 12: ADC_CONTR = 0xCC; break;
+C51 COMPILER V9.54   ADC                                                                   09/26/2022 20:11:45 PAGE 2   
+
+  55   2          case 13: ADC_CONTR = 0xCD; break;
+  56   2          case 14: ADC_CONTR = 0xCE; break;
+  57   2          case 15: ADC_CONTR = 0xCF; break;
+  58   2        }
+  59   1        delayus(10);
+  60   1        while(!(ADC_CONTR & 0x20));//等待AD转换完成
+  61   1        ADC_CONTR &= ~0x20;//关闭AD转换器
+  62   1        return (ADC_RES * 256 + ADC_RESL);
+  63   1      }
+  64          /*
+  65            根据ADC计算温温度
+  66            参数：ADC值,误差补偿
+  67            返回值：温度
+  68          */
+  69          unsigned int transform(unsigned int adc,double p1,double p2,double p3,double p4)
+  70          {
+  71   1        int temp;
+  72   1        temp = p1*adc*adc*adc+p2*adc*adc+p3*adc+p4;
+  73   1        return temp;
+  74   1      }
+
+
+MODULE INFORMATION:   STATIC OVERLAYABLE
+   CODE SIZE        =    455    ----
+   CONSTANT SIZE    =   ----    ----
+   XDATA SIZE       =   ----      18
+   PDATA SIZE       =   ----    ----
+   DATA SIZE        =   ----    ----
+   IDATA SIZE       =   ----    ----
+   BIT SIZE         =   ----    ----
+END OF MODULE INFORMATION.
+
+
+C51 COMPILATION COMPLETE.  0 WARNING(S),  0 ERROR(S)

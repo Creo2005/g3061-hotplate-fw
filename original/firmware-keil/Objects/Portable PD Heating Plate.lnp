@@ -1,0 +1,8 @@
+".\Objects\key.obj",
+".\Objects\main.obj",
+".\Objects\timer0.obj",
+".\Objects\ADC.obj",
+".\Objects\control.obj",
+".\Objects\oled.obj" 
+TO ".\Objects\便携PD加热台" 
+PRINT(".\Listings\便携PD加热台.m51") RAMSIZE(256) 
