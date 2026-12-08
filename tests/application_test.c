@@ -275,7 +275,7 @@ static void test_settings(void) {
     assert(settings_get(SET_TARGET) == 190 && settings_get(SET_MAX) == 350);
     assert(settings_get(SET_MIN) == 0 && settings_get(SET_MODE) == 0);
     assert(settings_get(SET_KP) == 112 && settings_get(SET_KI) == 4 && settings_get(SET_KD) == 160);
-    assert(settings_get(SET_CAL) == 1000);
+    assert(settings_get(SET_CAL) == SETTING_CAL_DEFAULT);
     assert(settings_get(SET_PROFILE) == 0 && settings_get(SET_P1_PEAK_T) == 215 &&
            settings_get(SET_P2_PEAK_T) == 170);
     assert(settings_dirty() == 31);
@@ -338,7 +338,7 @@ static void test_settings(void) {
     assert(settings_get(SET_KP) == 1000);
     settings_edit(SET_KP, -1);
     assert(settings_get(SET_KP) == 999);
-    /* Calibration: 700..1300, out-of-range EEPROM falls back to 1000. */
+    /* Calibration: 700..1300, out-of-range EEPROM falls back to the default. */
     seed(100, 350, 0);
     for (n = 0; n < 400; ++n)
         settings_edit(SET_CAL, 1);
@@ -349,8 +349,8 @@ static void test_settings(void) {
     eeprom[0x408] = 0x15; /* 1301 */
     eeprom[0x409] = 5;
     settings_load();
-    assert(settings_get(SET_CAL) == 1000 && settings_dirty() == 4);
-    /* Offset: biased 0..60, out-of-range EEPROM falls back to zero. */
+    assert(settings_get(SET_CAL) == SETTING_CAL_DEFAULT && settings_dirty() == 4);
+    /* Offset: biased 0..60, out-of-range EEPROM falls back to the default. */
     seed(100, 350, 0);
     assert(settings_get(SET_OFFSET) == SETTING_OFFSET_ZERO);
     for (n = 0; n < 100; ++n)
@@ -359,7 +359,7 @@ static void test_settings(void) {
     eeprom[0x40A] = 61;
     eeprom[0x40B] = 0;
     settings_load();
-    assert(settings_get(SET_OFFSET) == SETTING_OFFSET_ZERO && settings_dirty() == 4);
+    assert(settings_get(SET_OFFSET) == SETTING_OFFSET_DEFAULT && settings_dirty() == 4);
     /* Limits include the cross-setting ones; settings_set clamps to them. */
     seed(250, 300, 50);
     {

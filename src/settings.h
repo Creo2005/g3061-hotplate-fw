@@ -36,6 +36,11 @@ void settings_limits(Setting field, uint16_t *low, uint16_t *high);
 void settings_set(Setting field, uint16_t value);
 /* Temperature offset is stored biased: value - SETTING_OFFSET_ZERO degrees. */
 #define SETTING_OFFSET_ZERO 30
+/* Calibration defaults, measured on the author's plate with solder melting
+ * points (Sn63Pb37 183 C, Sn42Bi58 138 C). Flashing erases the EEPROM, so
+ * these come back after every update; recalibrate other plates from the menu. */
+#define SETTING_CAL_DEFAULT 980
+#define SETTING_OFFSET_DEFAULT (SETTING_OFFSET_ZERO + 2)
 /* Caller must pause realtime before committing and resume afterward. */
 uint8_t settings_dirty(void);
 void settings_commit(void);

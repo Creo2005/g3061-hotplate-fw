@@ -19,9 +19,9 @@ static const __code SettingDescriptor descriptors[SET_COUNT] = {
     {0x0600, 0, 1, 0},       /* Display mode */
     /* Temperature scale around 25 C, in thousandths. Shares the limits'
      * sector, so it is rewritten after the erase done for SET_MAX. */
-    {0x0408, 700, 1300, 1000}, /* Calibration */
+    {0x0408, 700, 1300, SETTING_CAL_DEFAULT}, /* Calibration */
     /* Offset in degrees, biased by 30: 0..60 is -30..+30 C. Same sector. */
-    {0x040A, 0, 60, 30}, /* Offset */
+    {0x040A, 0, 60, SETTING_OFFSET_DEFAULT}, /* Offset */
     /* Active profile: 0 plain, 1 Sn63Pb37, 2 Sn42Bi58. Display-mode sector. */
     {0x0602, 0, 2, 0}, /* Profile */
     /* Reflow profiles, own sector: preheat C/s, soak C/s, peak C/s. */

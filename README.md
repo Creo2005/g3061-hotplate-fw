@@ -86,10 +86,13 @@ Settings go to EEPROM once all buttons are released, and never while a value is 
 | Коеф. P / I / D | PID gains | 0…1000 | 112 / 4 / 160 |
 | Макс. темп. | Highest target; also caps the profiles | 200…350 °C | 350 |
 | Мін. темп. | Lowest target | 0…200 °C | 0 |
-| Калібр. | Calibration scale | 70.0…130.0 % | 100.0 % |
-| Зсув темп. | Calibration offset | −30…+30 °C | 0 |
+| Калібр. | Calibration scale | 70.0…130.0 % | 98.0 % \* |
+| Зсув темп. | Calibration offset | −30…+30 °C | +2 °C \* |
 | Екран | Main screen: Цифри (digits) or Графік (graph) | — | Цифри |
 | Вихід | Exit | — | — |
+
+\* The calibration defaults were measured on the author's plate (see [Temperature calibration](#temperature-calibration)).
+Other plates may differ: check yours with solder and adjust.
 
 ## Reflow profiles
 
@@ -191,8 +194,9 @@ The firmware expects a **PT100**. Some hotplate variants use a PT1000; those nee
 `-t 45000` trims the internal clock to 45 MHz, the frequency the firmware is built for.
 
 > [!IMPORTANT]
-> Flashing also **erases the settings**, including PID, calibration and profiles. Write down your **Калібр.**
-> and **Зсув темп.** values before updating, and enter them again afterwards.
+> Flashing also **erases the settings**, including PID, calibration and profiles, which return to their defaults.
+> If you have calibrated your plate to values other than the defaults (98.0 % / +2 °C), write them down before
+> updating and enter them again afterwards.
 
 ### Linux
 
